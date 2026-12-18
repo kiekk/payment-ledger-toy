@@ -1,0 +1,12 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: payment
+      POSTGRES_USER: ledger
+      POSTGRES_PASSWORD: ledger
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # 컨테이너를 처음 만들 때만 실행된다.
+      - ./docker/postgres/init-pgmock.sql:/docker-entrypoint-initdb.d/init-pgmock.sql:ro
