@@ -1,0 +1,24 @@
+server:
+  port: ${PGMOCK_PORT:8090}
+
+spring:
+  application:
+    name: pg-mock
+  datasource:
+    url: jdbc:postgresql://localhost:${POSTGRES_PORT:5432}/${PGMOCK_DB:pgmock_a}
+    username: ledger
+    password: ledger
+
+pgmock:
+  # 벤더 이름. 포트·DB 와 함께 바꿔 여러 개를 띄운다.
+  vendor: ${PGMOCK_VENDOR:A}
+  # 승인 멱등 키의 유효 시간
+  idempotency-ttl: 24h
+  # TIMEOUT 장애에서 응답을 붙잡아 두는 시간. 호출하는 쪽의 응답 타임아웃보다 길어야 한다.
+  timeout-hold: 10s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
