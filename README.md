@@ -1,0 +1,238 @@
+# payment-ledger-toy
+
+포인트 지갑과 카드 결제를 가진 작은 결제 서버를 만들고, **장애를 일부러 내는 PG mock** 앞에서 돈이 맞는지를 검사기로 증명하는 학습용 프로젝트.
+
+> 상태: **0단계(뼈대, 불변식 검사기 틀) 완료.** 설계 문서를 먼저 쓰고 단계별로 구현한다.
+
+## 왜 만드나
+
+결제 코드에 대해 이런 질문을 받았고, 말로만 답할 수 있었다.
+
+- 왜 비관적 락인가. 다른 방법은 없나. 충돌이 실제로 얼마나 일어나는지 재 봤나.
+- PG 호출이 타임아웃 나면 어떻게 하나. 처리는 됐는데 응답만 못 받은 것이면.
+- 트랜잭션 안에서 외부 API를 부르면 무엇이 문제인가.
+- 콜백이 중복되거나 순서가 바뀌면. 콜백을 메모리 큐에 두다 서버가 죽으면.
+- 서버가 2대면, 배포 중에 구·신 버전이 겹치면 무엇이 달라지나.
+- 대사에서 무엇을 자동으로 고치고 무엇을 사람이 보나.
+- PG 한 곳이 통째로 죽으면 다른 PG로 넘길 수 있나. 넘기는 순간 진행 중이던 결제는 어떻게 되나.
+
+이 프로젝트는 그 답을 **만들어서 재 본 결과**로 바꾸는 것이 목적이다.
+
+## 완료 기준
+
+1. 장애 주입(벤더 한 곳의 전체 장애 포함)을 켠 PG mock 두 곳 앞에서 결제·환불 10,000건을 결제 서버 2대로 처리한 뒤, 불변식 검사기가 위반 0건을 낸다.
+2. 처리 중인 결제 서버를 강제 종료해도 위반 0건이고, 남은 건이 다른 서버로 넘어가 끝난다.
+3. 단계마다 "고른 것, 버린 대안과 이유, 전 숫자와 후 숫자"가 기록돼 있다.
+
+## 핵심 설계
+
+| 원칙 | 내용 |
+|---|---|
+| 불변식 먼저 | 코드보다 검사기를 먼저 만든다. 모든 단계의 완료 기준이 "검사기 위반 0건"이다 |
+| 타임아웃은 실패가 아니다 | 결과를 모르는 상태(`UNKNOWN`)로 두고 조회로 확정한다 |
+| 적용 함수 하나 | PG 응답, 콜백, 복구, 대사가 같은 함수로 상태를 반영한다. 어느 경로가 먼저 오든, 몇 번 오든 결과가 같다 |
+| 트랜잭션에는 DB 작업만 | 외부 호출은 트랜잭션 앞이나 커밋 뒤에 둔다 |
+| 정합성은 DB에 | 서버 메모리의 큐, 락, 순서에 기대지 않는다. 유니크 제약, 조건부 UPDATE, 선점과 선점 토큰을 쓴다 |
+| 원장은 추가만 | 잔액은 원장의 합과 항상 같아야 한다 |
+| 결제의 벤더는 바뀌지 않는다 | 벤더 전환은 새 결제에만 적용한다. 결과를 모르는 결제는 다른 벤더로 다시 보내지 않고 원래 벤더의 조회로 확정한다 |
+
+## 불변식
+
+| # | 불변식 |
+|---|---|
+| V1 | 지갑의 잔액과 보류 금액은 원장의 합과 같다 |
+| V2 | 잔액과 보류 금액은 음수가 아니다 |
+| V3 | 주문 하나에 진행 중이거나 승인된 결제는 최대 1건이다 |
+| V4 | 벤더별로, 내부의 승인 금액 합은 그 벤더가 실제로 승인한 금액 합과 같다 |
+| V5 | 같은 멱등 키로 만들어진 결제는 1건이다 |
+| V6 | 취소된 결제의 환불 원장은 정확히 한 줄이고 금액이 맞다 |
+| V7 | 끝나지 않은 결제가 정해진 시간을 넘겨 남아 있지 않다 |
+| V8 | 보류 금액은 아직 확정되지 않은 결제의 포인트 합과 같다 |
+| V9 | 주문 하나에 대해 취소되지 않은 PG 승인은 모든 벤더를 통틀어 최대 1건이다 |
+
+## 구조
+
+```mermaid
+flowchart LR
+    C([클라이언트]) --> API
+    subgraph repo["payment-ledger-toy"]
+        API["payment-api<br/>결제 서버"]
+        MOCK["pg-mock<br/>장애를 주입하는 PG"]
+    end
+    MOCK -. "설정만 바꿔 두 개 실행" .-> VA["벤더 A"]
+    MOCK -. "설정만 바꿔 두 개 실행" .-> VB["벤더 B"]
+    API -- "승인 · 취소 · 조회 · 정산 (평소 가중치대로)" --> VA
+    API -- "승인 · 취소 · 조회 · 정산 (A 장애 시 새 결제 전환)" --> VB
+    VA -- "콜백 (중복 · 역전 · 유실 · 지연)" --> API
+    VB -- "콜백" --> API
+    API --> DB1[("payment DB")]
+    VA --> DB2[("pgmock A DB")]
+    VB --> DB3[("pgmock B DB")]
+```
+
+| 모듈 | 역할 |
+|---|---|
+| `payment-api` | 지갑, 결제, 벤더 라우팅과 자동 전환, 콜백 수신함, 복구·부수효과 워커, 대사, 불변식 검사기 |
+| `pg-mock` | 승인·취소·조회·정산 API와 콜백 발송. 각본 모드와 확률 모드로 장애를 낸다 |
+
+두 모듈은 따로 실행되는 앱이고 DB도 다르다. HTTP 계약만 공유한다. `pg-mock`은 설정만 바꿔 벤더 A, B 두 개를 띄우고, 각자 자기 DB와 장부를 가진다.
+
+## PG mock이 내는 장애
+
+| 장애 | 드러내려는 문제 |
+|---|---|
+| 명확한 거절 | 기본 실패 처리 |
+| 응답 지연 | 트랜잭션 안에서 호출하면 커넥션 풀이 마른다 |
+| 처리하지 않고 타임아웃 | 재시도해도 안전한 경우 |
+| **처리한 뒤 타임아웃** | 실패로 처리하면 돈만 나간다 |
+| 5xx | 재시도와 간격 |
+| 콜백 중복 · 순서 역전 · 유실 · 지연 | 수신 멱등, 순서에 기대지 않는 적용, 복구와 대사 |
+| 멱등 키 만료 | 만료 뒤의 재시도 |
+| 정산 파일 불일치 | 대사의 분류 |
+| 벤더 전체 장애 | 다른 벤더로의 자동 전환, 전환 순간 진행 중이던 결제 |
+| 벤더 부분 장애 (일부만 느리거나 실패) | 일시적인 지연을 장애로 오판해 왔다 갔다 하는 전환 |
+
+- **각본 모드**: "이 결제의 첫 승인은 처리 후 타임아웃, 콜백은 2번"처럼 지정한다. 테스트는 전부 이 모드를 쓴다.
+- **확률 모드**: 장애별 확률과 시드를 준다. 부하 시험에 쓰고, 위반이 나오면 같은 시드로 다시 돌린다.
+
+## 단계
+
+| # | 단계 | 상태 |
+|---|---|---|
+| 0 | 뼈대, 불변식 검사기 틀 (V1, V2) | 완료 |
+| 1 | PG mock (장애 주입, 각본·확률 모드) | 완료 |
+| 2 | 포인트 지갑 (차감 방식 세 가지 비교) | 완료 · [측정 결과](docs/measurements/02-wallet-deduction.md) |
+| 3 | 카드 결제 (상태 기계, 멱등 키, 결과 모름, 복구) | 예정 |
+| 4 | 콜백 수신함 (DB 큐, 선점·리스·선점 토큰) | 예정 |
+| 5 | 복합 결제와 환불 | 예정 |
+| 6 | 대사 | 예정 |
+| 7 | 벤더 이중화와 자동 전환 (가중 라우팅, 차단과 복귀, 정책 비교) | 예정 |
+| 8 | 서버 2대, 강제 종료 시험 | 예정 |
+| 9 | 콜백 처리를 Kafka로 바꿔 비교 | 예정 |
+
+## 설계 문서
+
+| 문서 | 내용 |
+|---|---|
+| [요구사항 정의서](docs/design/01-requirements.md) | 기능 요구사항, 상태 전이, 불변식, 동시성 요구사항, PG mock 요구사항 |
+| [시퀀스 다이어그램](docs/design/02-sequence-diagrams.md) | 충전, 결제, 결과 모름과 복구, 콜백, 리스 만료, 환불, 대사, 벤더 자동 전환 |
+| [클래스 다이어그램](docs/design/03-class-diagram.md) | 모듈 구조와 주요 클래스, 설계 결정과 버린 대안 |
+| [ERD](docs/design/04-erd.md) | 테이블, 제약, 인덱스, 불변식과 제약의 대응 |
+
+## 기술 스택
+
+| 항목 | 선택 |
+|---|---|
+| 언어 | Kotlin |
+| 프레임워크 | Spring Boot 4.x |
+| JDK | 21 |
+| DB | PostgreSQL |
+| 마이그레이션 | Flyway |
+| 테스트 | JUnit 5, Testcontainers |
+| 빌드 | Gradle (Kotlin DSL), 멀티 모듈 |
+
+## 범위 밖
+
+회원 가입과 인증, 상품·재고·쿠폰, 부분 환불, 정기 결제, 송금·출금(출금 계좌 전환 포함), 실제 PG 연동, 프런트엔드.
+
+## 실행 방법
+
+JDK 21과 Docker가 필요하다.
+
+```bash
+# 빌드와 테스트 (테스트는 Testcontainers 로 PostgreSQL 을 띄운다)
+./gradlew build
+
+# 로컬 실행
+docker compose up -d                       # PostgreSQL (payment, pgmock_a, pgmock_b DB)
+./gradlew :apps:payment-api:bootRun        # http://localhost:8080
+./gradlew :apps:pg-mock:bootRun            # 벤더 A, http://localhost:8090
+
+# 벤더 B 를 하나 더 띄운다 (이름, 포트, DB 만 바꾼다)
+PGMOCK_VENDOR=B PGMOCK_PORT=8091 PGMOCK_DB=pgmock_b ./gradlew :apps:pg-mock:bootRun
+
+# 확인
+curl localhost:8080/actuator/health
+curl localhost:8090/actuator/health
+curl localhost:8080/internal/invariants    # 불변식 검사
+curl localhost:8090/pg/admin/ledger        # 벤더 A 의 내부 장부
+
+# 포인트 충전과 조회
+curl -X POST localhost:8080/api/v1/wallets/charge -H 'Content-Type: application/json' \
+  -H 'X-Member-Id: 1' -H 'Idempotency-Key: charge-1' -d '{"amount":10000}'
+curl localhost:8080/api/v1/wallets/me -H 'X-Member-Id: 1'
+
+# 차감 방식 비교 측정 (빌드에는 포함되지 않는다)
+./gradlew :apps:payment-api:benchmark
+```
+
+5432 포트를 이미 쓰고 있으면 `POSTGRES_PORT=5433 docker compose up -d` 로 띄우고, 앱을 실행할 때도 `POSTGRES_PORT=5433` 을 붙인다.
+
+## 모듈 구조
+
+```
+apps/
+  payment-api/      결제 서버
+  pg-mock/          PG 모의 서버 (벤더마다 한 프로세스)
+supports/
+  testing/          테스트 지원 (Testcontainers PostgreSQL, DB 비우기, 동시 실행 도우미)
+```
+
+- 두 앱은 HTTP 계약만 공유한다. 코드와 DB 를 공유하지 않는다.
+- `supports/testing` 에는 기술 설정만 둔다. 도메인 타입과 API 요청·응답 타입은 넣지 않는다.
+- 플러그인, JDK, Kotlin 옵션, 테스트 설정처럼 모든 모듈에 같은 빌드 설정은 루트 `build.gradle.kts` 에 있다.
+
+## PG mock 으로 장애 내기
+
+각본 모드는 결제 ID 별로 "몇 번째 호출에 어떤 장애"를 정한다. 아래는 승인을 처리한 뒤 응답만 타임아웃으로 떨어뜨리는 각본이다.
+
+```bash
+curl -X PUT localhost:8090/pg/admin/scenarios/pay-1 -H 'Content-Type: application/json' -d '{
+  "steps": [
+    { "operation": "APPROVE", "onCall": 1,
+      "plan": { "responseFault": "TIMEOUT", "processBeforeFault": true } }
+  ]
+}'
+
+# 응답은 504 로 늦게 오지만 장부에는 승인이 남는다
+curl -X POST localhost:8090/pg/v1/payments -H 'Content-Type: application/json' -H 'Idempotency-Key: pay-1' \
+  -d '{"merchantPaymentId":"pay-1","merchantOrderId":"order-1","amount":3000}'
+curl 'localhost:8090/pg/v1/payments?merchantPaymentId=pay-1'
+```
+
+| 장애 | 각본의 `plan` |
+|---|---|
+| 거절 | `"responseFault": "DECLINE_LIMIT"` 또는 `"DECLINE_INVALID_CARD"` |
+| 응답 지연 | `"responseDelayMs": 3000` |
+| 처리하지 않고 타임아웃 | `"responseFault": "TIMEOUT"` |
+| 처리한 뒤 타임아웃 | `"responseFault": "TIMEOUT", "processBeforeFault": true` |
+| 5xx | `"responseFault": "SERVER_ERROR"` |
+| 콜백 중복 | `"callback": { "copies": 3 }` |
+| 콜백 지연, 순서 역전 | `"callback": { "delayMs": 5000 }` (승인 콜백을 늦추면 취소 콜백이 먼저 간다) |
+| 콜백 유실 | `"callback": { "drop": true }` |
+
+확률 모드(`PUT /pg/admin/chaos`)는 각본이 없는 결제에 적용된다. 시드, 결제 ID, 호출 순번이 같으면 같은 장애가 나온다. 벤더 장애 구간(`PUT /pg/admin/outage`)은 각본과 확률 모드보다 먼저 적용된다.
+
+장애 설정은 메모리에 있어서 pg-mock 을 다시 띄우면 지워진다. 장부(`pg_transaction`)와 콜백 기록(`pg_callback_log`)만 DB 에 남는다.
+
+## 불변식 검사기
+
+`GET /internal/invariants` 는 불변식마다 위반한 대상의 목록을 돌려준다. 위반이 없으면 `passed` 가 `true` 다.
+
+```json
+{
+  "results": [
+    {
+      "id": "V1",
+      "description": "지갑의 잔액과 보류 금액은 원장의 합과 같다",
+      "violations": [
+        { "invariantId": "V1", "subject": "wallet:1", "detail": "balance=100 ledger_balance=0 held=0 ledger_held=0" }
+      ],
+      "passed": false
+    }
+  ],
+  "passed": false
+}
+```
+
+검사기 자체도 시험한다. 원장 한 줄을 지우거나 잔액을 직접 바꾼 데이터에서 위반을 찾는지 테스트로 확인한다. 0건이 "문제없음"인지 "검사가 돌지 않은 것"인지 구분하기 위해서다.
