@@ -1,0 +1,23 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: payment-api
+  datasource:
+    url: jdbc:postgresql://localhost:${POSTGRES_PORT:5432}/payment
+    username: ledger
+    password: ledger
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+ledger:
+  wallet:
+    # 포인트 차감(보류) 방식: CONDITIONAL_UPDATE, PESSIMISTIC_LOCK, OPTIMISTIC_LOCK
+    deduction-strategy: CONDITIONAL_UPDATE
+    # OPTIMISTIC_LOCK 에서 버전 충돌이 났을 때 다시 시도하는 최대 횟수
+    optimistic-max-retries: 10
