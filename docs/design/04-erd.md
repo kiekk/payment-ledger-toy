@@ -105,7 +105,7 @@ erDiagram
 
     reconciliation_run {
         bigint id PK
-        varchar pg_vendor
+        varchar pg_vendor "target_date 와 묶어 유니크"
         date target_date
         timestamptz started_at
         timestamptz finished_at
@@ -119,6 +119,7 @@ erDiagram
         bigint payment_id FK "PG 에만 있으면 null"
         varchar pg_transaction_key
         varchar kind "ONLY_IN_PG, ONLY_INTERNAL, STATUS_MISMATCH, AMOUNT_MISMATCH"
+        varchar subject "payment:ID 또는 tx:거래 키. run_id, kind 와 묶어 유니크"
         varchar internal_value
         varchar pg_value
         varchar handling "AUTO_FIXED, NEEDS_REVIEW, RESOLVED"
@@ -126,11 +127,11 @@ erDiagram
         timestamptz created_at
     }
 
-    shedlock {
+    job_lock {
         varchar name PK
-        timestamptz lock_until
+        timestamptz locked_until
         timestamptz locked_at
-        varchar locked_by
+        varchar locked_by "얻을 때마다 새로 만든 토큰"
     }
 
     vendor_health_event {
@@ -145,7 +146,7 @@ erDiagram
 ```
 
 - `pg_callback_inbox`는 `payment`에 외래 키를 걸지 않는다. 결제 행보다 콜백이 먼저 도착할 수 있고, 모르는 거래의 콜백도 저장은 해야 한다.
-- `shedlock`은 대사 작업의 단일 실행 잠금용이다.
+- `job_lock`은 대사 작업의 단일 실행 잠금용이다. ShedLock 라이브러리 대신 같은 원리를 한 문장으로 직접 구현했다.
 - `vendor_health_event`는 차단과 복귀의 기록이다. 건강 상태 자체는 서버 메모리에 있고, 이 테이블은 전환 횟수를 세는 측정용이다.
 
 ---
