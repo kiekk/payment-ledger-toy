@@ -102,7 +102,7 @@ flowchart LR
 | 0 | 뼈대, 불변식 검사기 틀 (V1, V2) | 완료 |
 | 1 | PG mock (장애 주입, 각본·확률 모드) | 완료 |
 | 2 | 포인트 지갑 (차감 방식 세 가지 비교) | 완료 · [측정 결과](docs/measurements/02-wallet-deduction.md) |
-| 3 | 카드 결제 (상태 기계, 멱등 키, 결과 모름, 복구) | 예정 |
+| 3 | 카드 결제 (상태 기계, 멱등 키, 결과 모름, 복구) | 완료 |
 | 4 | 콜백 수신함 (DB 큐, 선점·리스·선점 토큰) | 예정 |
 | 5 | 복합 결제와 환불 | 예정 |
 | 6 | 대사 | 예정 |
@@ -162,6 +162,11 @@ curl -X POST localhost:8080/api/v1/wallets/charge -H 'Content-Type: application/
   -H 'X-Member-Id: 1' -H 'Idempotency-Key: charge-1' -d '{"amount":10000}'
 curl localhost:8080/api/v1/wallets/me -H 'X-Member-Id: 1'
 
+# 카드 결제와 조회. 승인·실패는 200, 확인 중이면 202 와 PENDING 이다
+curl -X POST localhost:8080/api/v1/payments -H 'Content-Type: application/json' \
+  -H 'X-Member-Id: 1' -H 'Idempotency-Key: pay-key-1' -d '{"orderId":"order-1","cardAmount":7000}'
+curl localhost:8080/api/v1/payments/1 -H 'X-Member-Id: 1'
+
 # 차감 방식 비교 측정 (빌드에는 포함되지 않는다)
 ./gradlew :apps:payment-api:benchmark
 ```
@@ -175,10 +180,10 @@ apps/
   payment-api/      결제 서버
   pg-mock/          PG 모의 서버 (벤더마다 한 프로세스)
 supports/
-  testing/          테스트 지원 (Testcontainers PostgreSQL, DB 비우기, 동시 실행 도우미)
+  testing/          테스트 지원 (Testcontainers PostgreSQL, DB 비우기, 동시 실행 도우미, pg-mock 프로세스 실행)
 ```
 
-- 두 앱은 HTTP 계약만 공유한다. 코드와 DB 를 공유하지 않는다.
+- 두 앱은 HTTP 계약만 공유한다. 코드와 DB 를 공유하지 않는다. 결제 서버의 테스트도 pg-mock 의 코드를 의존하지 않고 빌드된 실행 파일을 별도 프로세스로 띄운다.
 - `supports/testing` 에는 기술 설정만 둔다. 도메인 타입과 API 요청·응답 타입은 넣지 않는다.
 - 플러그인, JDK, Kotlin 옵션, 테스트 설정처럼 모든 모듈에 같은 빌드 설정은 루트 `build.gradle.kts` 에 있다.
 
@@ -212,6 +217,25 @@ curl 'localhost:8090/pg/v1/payments?merchantPaymentId=pay-1'
 | 콜백 유실 | `"callback": { "drop": true }` |
 
 확률 모드(`PUT /pg/admin/chaos`)는 각본이 없는 결제에 적용된다. 시드, 결제 ID, 호출 순번이 같으면 같은 장애가 나온다. 벤더 장애 구간(`PUT /pg/admin/outage`)은 각본과 확률 모드보다 먼저 적용된다.
+
+### "처리됐는데 응답만 못 받은" 결제를 직접 보기
+
+```bash
+# 2번 결제의 승인을 PG 가 처리한 뒤 응답만 타임아웃으로 떨어뜨린다
+curl -X PUT localhost:8090/pg/admin/scenarios/2 -H 'Content-Type: application/json' -d '{
+  "steps": [{ "operation": "APPROVE", "onCall": 1,
+              "plan": { "responseFault": "TIMEOUT", "processBeforeFault": true } }]
+}'
+
+# 두 번째로 만드는 결제가 3초 뒤 202 PENDING 으로 돌아온다. 실패가 아니다
+curl -X POST localhost:8080/api/v1/payments -H 'Content-Type: application/json' \
+  -H 'X-Member-Id: 1' -H 'Idempotency-Key: pay-key-2' -d '{"orderId":"order-2","cardAmount":5000}'
+
+curl localhost:8080/internal/invariants          # V4 위반: PG 는 승인했고 내부는 아직 모른다
+sleep 6                                           # 복구 워커(5초 주기)가 PG 를 조회해 확정한다
+curl localhost:8080/api/v1/payments/2 -H 'X-Member-Id: 1'   # APPROVED
+curl localhost:8080/internal/invariants          # 위반 없음
+```
 
 장애 설정은 메모리에 있어서 pg-mock 을 다시 띄우면 지워진다. 장부(`pg_transaction`)와 콜백 기록(`pg_callback_log`)만 DB 에 남는다.
 

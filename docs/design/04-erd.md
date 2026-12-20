@@ -45,7 +45,7 @@ erDiagram
 
     payment {
         bigint id PK
-        varchar idempotency_key UK
+        varchar idempotency_key "member_id 와 묶어 유니크"
         varchar order_id
         bigint member_id
         bigint point_amount "CHECK >= 0"
@@ -156,7 +156,7 @@ erDiagram
 |---|---|---|
 | `wallet` | 회원의 현재 잔액과 보류 금액 | `member_id` 유니크. `balance >= 0`, `held >= 0` CHECK |
 | `wallet_ledger` | 지갑 변동의 추가 전용 기록 | (`wallet_id`, `entry_type`, `ref_type`, `ref_id`) 유니크. UPDATE·DELETE를 하지 않는다 |
-| `payment` | 결제 한 건과 그 상태 | `idempotency_key` 유니크. `point_amount + card_amount > 0` CHECK. 주문당 살아 있는 결제 1건(3장의 부분 유니크 인덱스) |
+| `payment` | 결제 한 건과 그 상태 | (`member_id`, `idempotency_key`) 유니크. `point_amount + card_amount > 0` CHECK. 주문당 살아 있는 결제 1건(3장의 부분 유니크 인덱스) |
 | `payment_attempt` | PG 호출 한 번이 한 줄 | 측정의 원본. 결제 상태에 영향을 주지 않는다 |
 | `pg_callback_inbox` | 받은 콜백의 원문이자 처리 대기열 | (`pg_vendor`, `pg_event_id`) 유니크. 벤더마다 이벤트 ID 체계가 다르다 |
 | `side_effect` | 커밋 뒤에 실행할 외부 호출 | (`effect_type`, `payment_id`) 유니크 |
@@ -270,7 +270,7 @@ erDiagram
 | V2 | 잔액·보류 ≥ 0 | CHECK 제약 | 위반 행 조회 (제약이 살아 있는지 확인) |
 | V3 | 주문당 살아 있는 결제 1건 | 부분 유니크 인덱스 | 주문별 건수 |
 | V4 | 벤더별 내부 승인 합 = 그 벤더의 승인 합 | 없음 | 벤더마다 pg-mock의 장부 API와 비교 |
-| V5 | 멱등 키당 결제 1건 | 유니크 제약 | 키별 건수 |
+| V5 | 회원의 멱등 키당 결제 1건 | 유니크 제약 | 회원·키별 건수 |
 | V6 | 취소된 결제의 환불 원장 1줄, 금액 일치 | 원장 유니크 제약 (1줄 이하) | `CANCELED` 결제와 REFUND 원장 조인 |
 | V7 | 미완료 결제가 오래 남지 않음 | 없음 | 가장 오래된 미완료 건의 나이 |
 | V8 | 보류 금액 = 미확정 결제의 포인트 합 | 없음 | 회원별 `held`와 `REQUESTED`·`UNKNOWN` 결제의 `point_amount` 합 비교 |

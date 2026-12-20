@@ -181,6 +181,7 @@ classDiagram
 - `PaymentApplier.apply`가 적용 함수다. 응답, 콜백 워커, 복구 워커, 부수효과 워커, 대사가 전부 이것을 호출한다.
 - `PgClient`는 예외를 던지지 않고 `PgResult`로 돌려준다. 타임아웃과 5xx는 `Unknown`이다. 호출하는 쪽이 "실패"와 "모름"을 타입으로 구분하게 한다.
 - `PaymentRepository.transition`은 바뀐 행 수를 돌려주는 조건부 UPDATE다.
+- 구현하면서 달라진 이름(3단계): `PaymentFacade`와 `PaymentRequestService`는 `PaymentService` 하나로 합쳤다. 결제 행 저장이 INSERT 한 문장이라 트랜잭션을 여는 클래스를 따로 둘 이유가 없었다. `PgResult`는 승인용 `PgApproveResult`와 조회용 `PgQueryResult`로 나눴다. 조회에만 "기록 없음"이 있기 때문이다. `PaymentAttemptRecorder`는 `PgCallRecorder`, `RecoveryWorker`는 `PaymentRecovery`다.
 - `PgClient`의 구현체는 벤더마다 하나씩 있다. 어느 것을 쓸지는 `PgRouter`가 정한다(5장).
 
 ---
