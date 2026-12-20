@@ -1,0 +1,45 @@
+package com.kiekk.ledger.api.payment
+
+import com.kiekk.ledger.api.pg.PgApproveResult
+import com.kiekk.ledger.api.pg.PgClient
+import com.kiekk.ledger.api.pg.PgQueryResult
+import org.springframework.stereotype.Component
+
+/** PG 를 부르고, 부를 때마다 결과와 걸린 시간을 payment_attempt 에 남긴다 */
+@Component
+class PgCallRecorder(
+    private val pgClient: PgClient,
+    private val repository: PaymentRepository,
+) {
+
+    fun approve(payment: Payment, caller: AttemptCaller): PgApproveResult {
+        val startedAt = System.nanoTime()
+        val result = pgClient.approve(payment.id, payment.orderId, payment.cardAmount)
+        val label = when (result) {
+            is PgApproveResult.Approved -> "APPROVED"
+            is PgApproveResult.Declined -> "DECLINED"
+            is PgApproveResult.Unknown -> "UNKNOWN"
+        }
+        record(payment, AttemptOperation.APPROVE, caller, label, startedAt)
+        return result
+    }
+
+    fun query(payment: Payment, caller: AttemptCaller): PgQueryResult {
+        val startedAt = System.nanoTime()
+        val result = pgClient.query(payment.id)
+        val label = when (result) {
+            is PgQueryResult.Approved -> "APPROVED"
+            is PgQueryResult.Declined -> "DECLINED"
+            is PgQueryResult.Canceled -> "CANCELED"
+            PgQueryResult.NotFound -> "NOT_FOUND"
+            is PgQueryResult.Unknown -> "UNKNOWN"
+        }
+        record(payment, AttemptOperation.QUERY, caller, label, startedAt)
+        return result
+    }
+
+    private fun record(payment: Payment, operation: AttemptOperation, caller: AttemptCaller, result: String, startedAt: Long) {
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+        repository.insertAttempt(payment.id, payment.pgVendor, operation, caller, result, elapsedMs)
+    }
+}

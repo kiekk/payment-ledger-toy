@@ -1,30 +1,16 @@
 package com.kiekk.ledger.api
 
-import com.kiekk.ledger.testing.DatabaseCleaner
-import com.kiekk.ledger.testing.PostgresTestcontainersConfiguration
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.context.annotation.Import
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.DuplicateKeyException
-import org.springframework.jdbc.core.simple.JdbcClient
 import kotlin.test.assertEquals
 
 /** 마이그레이션으로 만든 스키마가 구조로 막아야 하는 것을 실제로 막는지 확인한다. */
-@Import(PostgresTestcontainersConfiguration::class)
 @SpringBootTest
-class WalletSchemaTest {
-
-    @Autowired
-    lateinit var jdbc: JdbcClient
-
-    @BeforeEach
-    fun clean() {
-        DatabaseCleaner.truncateAll(jdbc)
-    }
+class WalletSchemaTest : IntegrationTestSupport() {
 
     @Test
     fun `마이그레이션이 wallet 과 wallet_ledger 테이블을 만든다`() {

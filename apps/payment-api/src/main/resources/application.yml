@@ -21,3 +21,17 @@ ledger:
     deduction-strategy: CONDITIONAL_UPDATE
     # OPTIMISTIC_LOCK 에서 버전 충돌이 났을 때 다시 시도하는 최대 횟수
     optimistic-max-retries: 10
+  pg:
+    vendor: A
+    base-url: http://localhost:${PGMOCK_PORT:8090}
+    # 타임아웃을 주지 않으면 PG 가 느릴 때 요청 스레드가 끝없이 붙잡힌다.
+    connect-timeout: 1s
+    read-timeout: 3s
+  recovery:
+    enabled: true
+    interval: 5s
+    # REQUESTED 로 이만큼 넘게 남아 있으면 복구 대상이다. PG 호출 타임아웃의 합보다 길어야 한다.
+    requested-grace: 10s
+    # PG 에 기록이 없는 결제를 실패로 확정하는 기한. PG 의 최대 처리 시간보다 길어야 한다.
+    give-up-after: 60s
+    batch-size: 100

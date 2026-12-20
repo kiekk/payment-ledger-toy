@@ -1,0 +1,136 @@
+package com.kiekk.ledger.api.payment
+
+import org.springframework.jdbc.core.RowMapper
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.stereotype.Repository
+import java.time.Duration
+
+data class RecoveryTarget(val payment: Payment, val age: Duration)
+
+@Repository
+class PaymentRepository(
+    private val jdbc: JdbcClient,
+) {
+
+    /**
+     * 결제를 REQUESTED 로 만든다. 같은 회원의 같은 멱등 키가 이미 있으면 만들지 않고 null 을 돌려준다.
+     * 같은 주문에 살아 있는 결제가 있으면 부분 유니크 인덱스 위반으로 DuplicateKeyException 이 난다.
+     */
+    fun insertIfAbsent(
+        memberId: Long,
+        idempotencyKey: String,
+        orderId: String,
+        pointAmount: Long,
+        cardAmount: Long,
+        pgVendor: String,
+    ): Payment? =
+        jdbc.sql(
+            """
+            INSERT INTO payment (member_id, idempotency_key, order_id, point_amount, card_amount, status, pg_vendor)
+            VALUES (:memberId, :idempotencyKey, :orderId, :pointAmount, :cardAmount, 'REQUESTED', :pgVendor)
+            ON CONFLICT (member_id, idempotency_key) DO NOTHING
+            RETURNING *
+            """.trimIndent(),
+        )
+            .param("memberId", memberId)
+            .param("idempotencyKey", idempotencyKey)
+            .param("orderId", orderId)
+            .param("pointAmount", pointAmount)
+            .param("cardAmount", cardAmount)
+            .param("pgVendor", pgVendor)
+            .query(MAPPER).optional().orElse(null)
+
+    fun findById(id: Long): Payment? =
+        jdbc.sql("SELECT * FROM payment WHERE id = :id").param("id", id).query(MAPPER).optional().orElse(null)
+
+    fun findByIdempotencyKey(memberId: Long, idempotencyKey: String): Payment? =
+        jdbc.sql("SELECT * FROM payment WHERE member_id = :memberId AND idempotency_key = :key")
+            .param("memberId", memberId).param("key", idempotencyKey).query(MAPPER).optional().orElse(null)
+
+    /**
+     * 상태가 [from] 가운데 하나일 때만 [to] 로 바꾼다. 바꿨으면 true 다.
+     * 읽고 나서 바꾸는 것이 아니라 조건을 UPDATE 에 넣는다. 동시에 여러 곳에서 불러도 한 곳만 true 를 받는다.
+     */
+    fun transition(
+        id: Long,
+        from: Set<PaymentStatus>,
+        to: PaymentStatus,
+        pgTransactionKey: String? = null,
+        failureReason: String? = null,
+    ): Boolean =
+        jdbc.sql(
+            """
+            UPDATE payment
+            SET status = :to,
+                pg_transaction_key = COALESCE(:pgTransactionKey::varchar, pg_transaction_key),
+                failure_reason = COALESCE(:failureReason::varchar, failure_reason),
+                status_changed_at = now()
+            WHERE id = :id AND status IN (:from)
+            """.trimIndent(),
+        )
+            .param("to", to.name)
+            .param("pgTransactionKey", pgTransactionKey)
+            .param("failureReason", failureReason)
+            .param("id", id)
+            .param("from", from.map { it.name })
+            .update() == 1
+
+    /** UNKNOWN 인 결제와, [requestedGrace] 넘게 REQUESTED 로 남은 결제 */
+    fun findRecoveryTargets(requestedGrace: Duration, limit: Int): List<RecoveryTarget> =
+        jdbc.sql(
+            """
+            SELECT *, (EXTRACT(EPOCH FROM (now() - requested_at)) * 1000)::bigint AS age_ms
+            FROM payment
+            WHERE status = 'UNKNOWN'
+               OR (status = 'REQUESTED' AND requested_at < now() - (:graceMs * interval '1 millisecond'))
+            ORDER BY id
+            LIMIT :limit
+            """.trimIndent(),
+        )
+            .param("graceMs", requestedGrace.toMillis())
+            .param("limit", limit)
+            .query { rs, rowNum -> RecoveryTarget(MAPPER.mapRow(rs, rowNum), Duration.ofMillis(rs.getLong("age_ms"))) }
+            .list()
+
+    fun insertAttempt(
+        paymentId: Long,
+        pgVendor: String,
+        operation: AttemptOperation,
+        caller: AttemptCaller,
+        result: String,
+        elapsedMs: Long,
+    ) {
+        jdbc.sql(
+            """
+            INSERT INTO payment_attempt (payment_id, pg_vendor, operation, caller, result, elapsed_ms)
+            VALUES (:paymentId, :pgVendor, :operation, :caller, :result, :elapsedMs)
+            """.trimIndent(),
+        )
+            .param("paymentId", paymentId)
+            .param("pgVendor", pgVendor)
+            .param("operation", operation.name)
+            .param("caller", caller.name)
+            .param("result", result)
+            .param("elapsedMs", elapsedMs)
+            .update()
+    }
+
+    companion object {
+        val MAPPER = RowMapper { rs, _ ->
+            Payment(
+                id = rs.getLong("id"),
+                memberId = rs.getLong("member_id"),
+                idempotencyKey = rs.getString("idempotency_key"),
+                orderId = rs.getString("order_id"),
+                pointAmount = rs.getLong("point_amount"),
+                cardAmount = rs.getLong("card_amount"),
+                status = PaymentStatus.valueOf(rs.getString("status")),
+                pgVendor = rs.getString("pg_vendor"),
+                pgTransactionKey = rs.getString("pg_transaction_key"),
+                failureReason = rs.getString("failure_reason"),
+                requestedAt = rs.getTimestamp("requested_at").toInstant(),
+                statusChangedAt = rs.getTimestamp("status_changed_at").toInstant(),
+            )
+        }
+    }
+}

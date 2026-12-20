@@ -1,33 +1,19 @@
 package com.kiekk.ledger.api
 
-import com.kiekk.ledger.testing.DatabaseCleaner
-import com.kiekk.ledger.testing.PostgresTestcontainersConfiguration
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.context.annotation.Import
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.web.client.RestClient
 import kotlin.test.assertEquals
 
-@Import(PostgresTestcontainersConfiguration::class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class PaymentApiHttpTest {
+class PaymentApiHttpTest : IntegrationTestSupport() {
 
     @Value("\${local.server.port}")
     var port: Int = 0
 
-    @Autowired
-    lateinit var jdbc: JdbcClient
-
     private val client: RestClient by lazy { RestClient.create("http://localhost:$port") }
-
-    @BeforeEach
-    fun clean() {
-        DatabaseCleaner.truncateAll(jdbc)
-    }
 
     @Test
     fun `health 가 UP 을 돌려준다`() {
@@ -42,7 +28,7 @@ class PaymentApiHttpTest {
 
         assertEquals(true, body["passed"])
         val results = body["results"] as List<*>
-        assertEquals(listOf("V1", "V2"), results.map { (it as Map<*, *>)["id"] })
+        assertEquals(listOf("V1", "V2", "V3", "V4", "V5"), results.map { (it as Map<*, *>)["id"] })
     }
 
     @Test

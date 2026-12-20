@@ -1,44 +1,31 @@
 package com.kiekk.ledger.api.wallet
 
+import com.kiekk.ledger.api.IntegrationTestSupport
 import com.kiekk.ledger.api.invariant.InvariantChecker
-import com.kiekk.ledger.testing.DatabaseCleaner
-import com.kiekk.ledger.testing.PostgresTestcontainersConfiguration
 import com.kiekk.ledger.testing.runConcurrently
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.context.annotation.Import
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.web.client.HttpClientErrorException
 import org.springframework.web.client.RestClient
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** 완료 기준 1~4: 충전과 조회 */
-@Import(PostgresTestcontainersConfiguration::class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class WalletApiTest {
+class WalletApiTest : IntegrationTestSupport() {
 
     @Value("\${local.server.port}")
     var port: Int = 0
 
     @Autowired
-    lateinit var jdbc: JdbcClient
-
-    @Autowired
     lateinit var checker: InvariantChecker
 
     private val client: RestClient by lazy { RestClient.create("http://localhost:$port") }
-
-    @BeforeEach
-    fun clean() {
-        DatabaseCleaner.truncateAll(jdbc)
-    }
 
     private fun charge(memberId: Long, amount: Long, idempotencyKey: String?): Map<*, *> =
         client.post().uri("/api/v1/wallets/charge")

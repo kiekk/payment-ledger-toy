@@ -17,6 +17,13 @@ dependencies {
     testImplementation(testFixtures(project(":supports:testing")))
 }
 
+// 테스트는 pg-mock 을 코드로 의존하지 않고 빌드된 실행 파일을 별도 프로세스로 띄운다.
+// 두 앱이 HTTP 계약만 공유한다는 원칙을 테스트에서도 지킨다.
+tasks.withType<Test> {
+    dependsOn(":apps:pg-mock:bootJar")
+    systemProperty("pgmock.jar", rootProject.file("apps/pg-mock/build/libs/pg-mock-$version.jar").absolutePath)
+}
+
 // 측정은 빌드에 넣지 않는다. 숫자가 기계마다 달라 통과·실패 기준이 될 수 없다.
 tasks.test {
     useJUnitPlatform { excludeTags("benchmark") }

@@ -1,29 +1,21 @@
 package com.kiekk.ledger.api.wallet
 
+import com.kiekk.ledger.api.IntegrationTestSupport
 import com.kiekk.ledger.api.invariant.InvariantChecker
-import com.kiekk.ledger.testing.DatabaseCleaner
-import com.kiekk.ledger.testing.PostgresTestcontainersConfiguration
 import com.kiekk.ledger.testing.runConcurrently
-import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.context.annotation.Import
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** 완료 기준 5~7: 보류(차감). 세 방식 모두 같은 테스트를 통과해야 한다 */
-@Import(PostgresTestcontainersConfiguration::class)
 @SpringBootTest
-class WalletHoldTest {
-
-    @Autowired
-    lateinit var jdbc: JdbcClient
+class WalletHoldTest : IntegrationTestSupport() {
 
     @Autowired
     lateinit var repository: WalletRepository
@@ -39,11 +31,6 @@ class WalletHoldTest {
 
     @Autowired
     lateinit var configuredHoldService: WalletHoldService
-
-    @BeforeEach
-    fun clean() {
-        DatabaseCleaner.truncateAll(jdbc)
-    }
 
     private fun holdService(type: DeductionStrategyType, maxRetries: Int = 10) =
         holdService(type.create(jdbc), maxRetries)

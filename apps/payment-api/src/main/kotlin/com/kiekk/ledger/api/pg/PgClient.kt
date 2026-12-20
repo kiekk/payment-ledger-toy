@@ -1,0 +1,32 @@
+package com.kiekk.ledger.api.pg
+
+/**
+ * PG 승인 요청의 결과. "모름"을 실패와 다른 타입으로 둔다.
+ * 타임아웃이나 5xx 는 PG 가 처리했는지 알 수 없으므로 실패로 다루면 안 된다.
+ */
+sealed interface PgApproveResult {
+    data class Approved(val transactionKey: String) : PgApproveResult
+    data class Declined(val reason: String) : PgApproveResult
+    data class Unknown(val cause: String) : PgApproveResult
+}
+
+sealed interface PgQueryResult {
+    data class Approved(val transactionKey: String) : PgQueryResult
+    data class Declined(val reason: String) : PgQueryResult
+    data class Canceled(val transactionKey: String) : PgQueryResult
+
+    /** PG 가 "그런 결제 없음"이라고 답했다. 조회 자체는 성공했다 */
+    data object NotFound : PgQueryResult
+
+    /** 조회가 실패했다. PG 에 기록이 있는지 모른다 */
+    data class Unknown(val cause: String) : PgQueryResult
+}
+
+interface PgClient {
+    val vendor: String
+
+    /** [paymentId] 를 PG 의 멱등 키로 보낸다. 같은 결제를 다시 보내도 PG 가 두 번 승인하지 않는다 */
+    fun approve(paymentId: Long, orderId: String, amount: Long): PgApproveResult
+
+    fun query(paymentId: Long): PgQueryResult
+}

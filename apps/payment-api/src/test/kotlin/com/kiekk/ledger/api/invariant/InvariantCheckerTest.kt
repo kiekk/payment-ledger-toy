@@ -1,13 +1,9 @@
 package com.kiekk.ledger.api.invariant
 
-import com.kiekk.ledger.testing.DatabaseCleaner
-import com.kiekk.ledger.testing.PostgresTestcontainersConfiguration
-import org.junit.jupiter.api.BeforeEach
+import com.kiekk.ledger.api.IntegrationTestSupport
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.context.annotation.Import
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import kotlin.test.assertEquals
@@ -18,30 +14,21 @@ import kotlin.test.assertTrue
  * 검사기 자체의 시험. 정상 데이터에서 0건을 내는 것만으로는
  * "문제없음"과 "검사가 돌지 않음"을 구분할 수 없으므로, 일부러 깨뜨린 데이터에서 위반을 찾는지 본다.
  */
-@Import(PostgresTestcontainersConfiguration::class)
 @SpringBootTest
-class InvariantCheckerTest {
+class InvariantCheckerTest : IntegrationTestSupport() {
 
     @Autowired
     lateinit var checker: InvariantChecker
 
     @Autowired
-    lateinit var jdbc: JdbcClient
-
-    @Autowired
     lateinit var transactionManager: PlatformTransactionManager
-
-    @BeforeEach
-    fun clean() {
-        DatabaseCleaner.truncateAll(jdbc)
-    }
 
     @Test
     fun `데이터가 없으면 모든 불변식이 통과한다`() {
         val report = checker.checkAll()
 
         assertTrue(report.passed)
-        assertEquals(listOf("V1", "V2"), report.results.map { it.id })
+        assertEquals(listOf("V1", "V2", "V3", "V4", "V5"), report.results.map { it.id })
     }
 
     @Test

@@ -1,6 +1,6 @@
 package com.kiekk.ledger.api.invariant
 
-/** docs/design/01-requirements.md 6장의 불변식. 단계가 진행되면 V3 이후를 추가한다. */
+/** docs/design/01-requirements.md 6장의 불변식. 단계가 진행되면 V6 이후를 추가한다. */
 object Invariants {
 
     val V1 = Invariant(
@@ -37,5 +37,33 @@ object Invariants {
         """.trimIndent(),
     )
 
-    val all: List<Invariant> = listOf(V1, V2)
+    val V3 = Invariant(
+        id = "V3",
+        description = "주문 하나에 진행 중이거나 승인된 결제는 최대 1건이다",
+        violationSql = """
+            SELECT 'order:' || p.order_id AS subject,
+                   'live_payments=' || count(*) || ' ids=' || string_agg(p.id::text, ',' ORDER BY p.id) AS detail
+            FROM payment p
+            WHERE p.status IN ('REQUESTED', 'UNKNOWN', 'APPROVED', 'CANCEL_REQUESTED')
+            GROUP BY p.order_id
+            HAVING count(*) > 1
+            ORDER BY p.order_id
+        """.trimIndent(),
+    )
+
+    val V5 = Invariant(
+        id = "V5",
+        description = "같은 멱등 키로 만들어진 결제는 1건이다",
+        violationSql = """
+            SELECT 'member:' || p.member_id || ' key:' || p.idempotency_key AS subject,
+                   'payments=' || count(*) AS detail
+            FROM payment p
+            GROUP BY p.member_id, p.idempotency_key
+            HAVING count(*) > 1
+            ORDER BY p.member_id, p.idempotency_key
+        """.trimIndent(),
+    )
+
+    /** DB 만 보고 검사할 수 있는 불변식. V4 는 PG 의 장부가 필요해서 InvariantChecker 가 따로 검사한다 */
+    val all: List<Invariant> = listOf(V1, V2, V3, V5)
 }

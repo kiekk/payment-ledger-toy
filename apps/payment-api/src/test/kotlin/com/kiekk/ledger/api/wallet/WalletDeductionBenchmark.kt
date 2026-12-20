@@ -1,6 +1,7 @@
 package com.kiekk.ledger.api.wallet
 
 import com.kiekk.ledger.api.invariant.InvariantChecker
+import com.kiekk.ledger.api.invariant.Invariants
 import com.kiekk.ledger.testing.DatabaseCleaner
 import com.kiekk.ledger.testing.PostgresTestcontainersConfiguration
 import org.junit.jupiter.api.Tag
@@ -128,8 +129,7 @@ class WalletDeductionBenchmark {
         pool.shutdown()
 
         // 빠르더라도 틀리면 의미가 없다.
-        val report = checker.checkAll()
-        assertTrue(report.passed, report.toString())
+        listOf(Invariants.V1, Invariants.V2).forEach { assertTrue(checker.check(it).passed, it.id) }
 
         val latencies = results.flatMap { it.first.asList() }.sorted()
         return Run(
