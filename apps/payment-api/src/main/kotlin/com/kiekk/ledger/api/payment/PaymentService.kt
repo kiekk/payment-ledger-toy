@@ -38,6 +38,9 @@ class PaymentService(
                 pgVendor = pgClient.vendor,
             )
         } catch (e: DuplicateKeyException) {
+            // 같은 멱등 키의 요청이 동시에 오면 멱등 키 유니크보다 주문 유니크 인덱스에 먼저 걸릴 수 있다.
+            // 그때는 주문 충돌이 아니라 같은 요청의 반복이다.
+            repository.findByIdempotencyKey(command.memberId, command.idempotencyKey)?.let { return it }
             throw OrderAlreadyHasPaymentException(command.orderId)
         }
         // 같은 멱등 키의 요청이 이미 결제를 만들었다. PG 를 다시 부르지 않고 그 결제를 돌려준다.
