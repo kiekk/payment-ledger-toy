@@ -1,13 +1,7 @@
 package com.kiekk.ledger.api.callback
 
 import com.kiekk.ledger.api.ServerInstance
-import com.kiekk.ledger.api.payment.AttemptCaller
 import com.kiekk.ledger.api.payment.PaymentApplier
-import com.kiekk.ledger.api.payment.PaymentOutcome
-import com.kiekk.ledger.api.payment.PaymentRepository
-import com.kiekk.ledger.api.payment.PgCallRecorder
-import com.kiekk.ledger.api.pg.PgQueryResult
-import com.kiekk.ledger.api.pg.VendorHealth
 import com.kiekk.ledger.api.queue.QueueStatus
 import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
@@ -18,7 +12,6 @@ import org.springframework.scheduling.annotation.EnableScheduling
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionTemplate
-import tools.jackson.databind.json.JsonMapper
 import java.time.Duration
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -41,21 +34,14 @@ data class CallbackWorkerProperties(
 )
 
 /**
- * 수신함의 콜백을 선점해서 처리한다.
- *
- * 콜백에 적힌 내용은 적용하지 않는다. 콜백은 "이 결제를 확인해 보라"는 신호로만 쓰고,
- * PG 를 조회해서 얻은 현재 상태를 적용 함수에 넘긴다. 그래서 위조된 콜백이 결제를 바꾸지 못하고,
- * 콜백의 순서가 뒤바뀌어도 결과가 같다.
+ * 수신함의 콜백을 선점해서 처리한다. 콜백을 보고 무엇을 적용할지는 [CallbackResolver] 가 판단한다.
  */
 @Component
 class CallbackWorker(
     private val inbox: CallbackInboxRepository,
-    private val payments: PaymentRepository,
-    private val pgCalls: PgCallRecorder,
+    private val resolver: CallbackResolver,
     private val applier: PaymentApplier,
-    private val health: VendorHealth,
     private val transaction: TransactionTemplate,
-    private val jsonMapper: JsonMapper,
     private val properties: CallbackWorkerProperties,
     private val server: ServerInstance,
 ) {
@@ -90,31 +76,20 @@ class CallbackWorker(
 
     /** 선점한 콜백 하나를 처리한다. 완료(DONE)했으면 true 다 */
     fun process(callback: ClaimedCallback): Boolean {
-        // 콜백을 보낸 벤더가 차단 중이면 조회해도 답이 없다. 시도로 세지 않고 돌려놓는다.
-        if (!health.allows(callback.pgVendor)) {
-            inbox.queue.release(callback, properties.backoffBase)
-            return false
-        }
-        val paymentId = runCatching { jsonMapper.readTree(callback.payload)["merchantPaymentId"].asString().toLong() }
-            .getOrElse { return fail(callback, "BAD_PAYLOAD") }
-        val payment = payments.findById(paymentId)?.takeIf { it.pgVendor == callback.pgVendor }
-            ?: return fail(callback, "PAYMENT_NOT_FOUND")
-
         // 트랜잭션 밖에서 PG 를 부른다.
-        val outcome = when (val result = pgCalls.query(payment, AttemptCaller.CALLBACK)) {
-            is PgQueryResult.Approved -> PaymentOutcome.Approved(result.transactionKey)
-            is PgQueryResult.Declined -> PaymentOutcome.Failed(result.reason)
-            is PgQueryResult.Canceled -> PaymentOutcome.Canceled(result.transactionKey)
-
-            // 콜백은 왔는데 PG 에는 그런 결제가 없다. 결제를 건드리지 않는다. 확정은 복구의 기한 규칙이 한다.
-            PgQueryResult.NotFound -> return fail(callback, "PG_NO_RECORD")
-
-            is PgQueryResult.Unknown -> return retryOrGiveUp(callback, result.cause)
+        val resolved = when (val resolution = resolver.resolve(callback.pgVendor, callback.payload)) {
+            is CallbackResolution.Resolved -> resolution
+            is CallbackResolution.Rejected -> return fail(callback, resolution.reason)
+            is CallbackResolution.Retry -> return retryOrGiveUp(callback, resolution.cause)
+            CallbackResolution.VendorBlocked -> {
+                inbox.queue.release(callback, properties.backoffBase)
+                return false
+            }
         }
 
         // 결제 적용과 완료 표시가 한 트랜잭션이다. 완료 표시가 거부되면(내 선점이 아니면) 적용도 되돌린다.
         val done = transaction.execute { status ->
-            applier.apply(payment.id, outcome)
+            applier.apply(resolved.paymentId, resolved.outcome)
             inbox.queue.finish(callback, QueueStatus.DONE).also { if (!it) status.setRollbackOnly() }
         }
         if (!done) log.warn("선점 토큰 불일치로 롤백 inboxId={} (리스가 지나 다른 워커가 가져갔다)", callback.id)
