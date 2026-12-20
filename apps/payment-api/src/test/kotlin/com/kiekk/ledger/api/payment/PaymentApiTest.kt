@@ -125,17 +125,19 @@ class PaymentApiTest : PaymentTestSupport() {
     @Test
     fun `같은 멱등 키로 동시에 2건을 보내면 결제는 1건이고 PG 승인 호출도 1번이다`() {
         // PG 를 느리게 해서 두 요청이 확실히 겹치게 한다.
+        // 진 쪽 요청이 번호를 먼저 받아 가면 결제 ID 가 2 가 되므로 둘 다 걸어 둔다.
         pgScenario(1, step(responseDelayMs = 300))
+        pgScenario(2, step(responseDelayMs = 300))
 
         val results = runConcurrently(2) { pay(idempotencyKey = "key-1") }.map { it.getOrThrow() }
 
-        assertEquals(setOf(1L), results.map { it.paymentId }.toSet())
+        val paymentId = results.map { it.paymentId }.toSet().single()
         assertEquals(1L, jdbc.sql("SELECT count(*) FROM payment").query(Long::class.java).single())
         assertEquals(1, attempts().count { it["operation"] == "APPROVE" })
         assertEquals(1, pgTransactionCount())
         // 먼저 온 요청은 승인까지 보고, 겹친 요청은 진행 중인 결제를 그대로 돌려받는다.
         assertTrue(results.all { it.paymentStatus in setOf("APPROVED", "PENDING") }, results.toString())
-        assertEquals(PaymentStatus.APPROVED, statusOf(1))
+        assertEquals(PaymentStatus.APPROVED, statusOf(paymentId))
         assertInvariantsHold()
     }
 
