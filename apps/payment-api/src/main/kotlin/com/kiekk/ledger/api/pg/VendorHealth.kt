@@ -11,7 +11,7 @@ enum class VendorState {
     /** 차단. 새 결제를 받지 않고, 이 벤더로 가는 조회·취소도 쉰다 */
     OPEN,
 
-    /** 확인 중. 줄인 가중치로 일부만 받아 보고, 성공이 쌓이면 단계적으로 되돌린다 */
+    /** 확인 중. 줄인 가중치로 일부만 받아 보고, 실패율이 기준 아래면 단계적으로 되돌린다 */
     HALF_OPEN,
 }
 
@@ -38,7 +38,8 @@ class VendorHealth(
         var breachingSince: Instant? = null
         var openedAt: Instant? = null
         var step = 0
-        var stepSuccesses = 0
+        var stepCalls = 0
+        var stepFailures = 0
         var stepStartedAt: Instant? = null
     }
 
@@ -106,20 +107,31 @@ class VendorHealth(
         }
     }
 
+    /**
+     * 확인 단계. 호출을 [VendorHealthProperties.recoveryStepCalls] 건씩 묶어 묶음마다 판정한다.
+     * 실패 한 건으로 다시 차단하지 않는다. 평소에도 조금씩 실패하는 벤더는 호출이 몰리는 확인 단계를 실패 없이 지날 수 없어서,
+     * 그렇게 하면 장애가 끝난 뒤에도 돌아오지 못한다. 차단할 때와 같은 실패율 기준을 쓴다.
+     */
     private fun recordHalfOpen(vendor: String, gauge: Gauge, now: Instant, failed: Boolean, transitions: MutableList<VendorTransition>) {
-        if (failed) {
-            open(vendor, gauge, now, "확인 호출이 실패했다", transitions)
+        gauge.stepCalls++
+        if (failed) gauge.stepFailures++
+        if (gauge.stepCalls < properties.recoveryStepCalls) return
+
+        val failureRate = gauge.stepFailures.toDouble() / gauge.stepCalls
+        if (failureRate >= properties.failureRateThreshold) {
+            open(vendor, gauge, now, "확인 호출 ${gauge.stepCalls}건의 실패율이 %.2f 다".format(failureRate), transitions)
             return
         }
-        if (++gauge.stepSuccesses < properties.recoveryStepCalls) return
-        // 성공 횟수만 보면, 이 벤더를 기다리던 조회가 한꺼번에 몰려와 확인 단계를 한순간에 끝낸다.
+        // 묶음마다 따로 판정한다. 앞서 쌓인 성공이 뒤에 온 실패를 가리지 않게 한다.
+        gauge.stepCalls = 0
+        gauge.stepFailures = 0
+        // 호출 수만 보면, 이 벤더를 기다리던 조회가 한꺼번에 몰려와 확인 단계를 한순간에 끝낸다.
         if (Duration.between(gauge.stepStartedAt, now) < properties.recoveryStepHold) return
 
         gauge.step++
-        gauge.stepSuccesses = 0
         gauge.stepStartedAt = now
         if (gauge.step >= properties.recoverySteps.size) {
-            transitions += VendorTransition(vendor, gauge.state, VendorState.CLOSED, "확인 호출이 단계마다 ${properties.recoveryStepCalls}번 넘게 성공했다")
+            transitions += VendorTransition(vendor, gauge.state, VendorState.CLOSED, "확인 단계를 모두 지났다 (마지막 단계 실패율 %.2f)".format(failureRate))
             gauge.state = VendorState.CLOSED
         }
     }
@@ -142,7 +154,8 @@ class VendorHealth(
                 transitions += VendorTransition(vendor, VendorState.OPEN, VendorState.HALF_OPEN, "차단 후 ${properties.openFor} 이 지났다")
                 gauge.state = VendorState.HALF_OPEN
                 gauge.step = 0
-                gauge.stepSuccesses = 0
+                gauge.stepCalls = 0
+                gauge.stepFailures = 0
                 gauge.stepStartedAt = now
             }
             block(gauge, now, transitions)

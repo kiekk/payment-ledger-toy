@@ -202,25 +202,61 @@ class VendorHealthTest {
         assertEquals(0.1, held.weightFactor("A"))
 
         clock.advance(seconds(5))
-        held.succeed()
+        held.succeed(times = 2)
         assertEquals(0.5, held.weightFactor("A"))
         held.succeed(times = 100)
         assertEquals(VendorState.HALF_OPEN, held.state("A"))
 
         clock.advance(seconds(5))
-        held.succeed()
+        held.succeed(times = 2)
         assertEquals(VendorState.CLOSED, held.state("A"))
     }
 
     @Test
-    fun `확인 단계에 머무는 동안에도 실패하면 바로 다시 차단한다`() {
-        val held = newHealth(properties.copy(recoveryStepHold = seconds(5)))
+    fun `확인 단계에서 실패 한 건으로는 다시 차단하지 않고 실패율로 판정한다`() {
+        val held = newHealth(properties.copy(recoveryStepHold = seconds(5), recoveryStepCalls = 5))
+        held.fail(times = 4)
+        clock.advance(seconds(5))
+        held.fail()
+        clock.advance(seconds(30))
+
+        // 밀린 조회 100건 가운데 4건이 실패했다. 평소에도 그만큼은 실패하는 벤더다.
+        repeat(4) {
+            held.succeed(times = 24)
+            held.fail()
+        }
+        assertEquals(VendorState.HALF_OPEN, held.state("A"))
+
+        clock.advance(seconds(5))
+        held.succeed(times = 5)
+        assertEquals(0.5, held.weightFactor("A"))
+    }
+
+    @Test
+    fun `확인 단계에서 성공이 많이 쌓인 뒤에도 실패가 이어지면 한 묶음 만에 다시 차단한다`() {
+        val held = newHealth(properties.copy(recoveryStepHold = seconds(5), recoveryStepCalls = 5))
         held.fail(times = 4)
         clock.advance(seconds(5))
         held.fail()
         clock.advance(seconds(30))
 
         held.succeed(times = 100)
+        held.fail(times = 5)
+
+        assertEquals(VendorState.OPEN, held.state("A"))
+    }
+
+    @Test
+    fun `확인 단계에서 실패율이 기준을 넘으면 유지 시간을 기다리지 않고 다시 차단한다`() {
+        val held = newHealth(properties.copy(recoveryStepHold = seconds(5)))
+        held.fail(times = 4)
+        clock.advance(seconds(5))
+        held.fail()
+        clock.advance(seconds(30))
+
+        // 한 건만 보고는 판정하지 않는다. 최소 건수(2)를 채운 뒤에 본다.
+        held.fail()
+        assertEquals(VendorState.HALF_OPEN, held.state("A"))
         held.fail()
 
         assertEquals(VendorState.OPEN, held.state("A"))
