@@ -2,7 +2,7 @@
 
 포인트 지갑과 카드 결제를 가진 작은 결제 서버를 만들고, **장애를 일부러 내는 PG mock** 앞에서 돈이 맞는지를 검사기로 증명하는 학습용 프로젝트.
 
-> 상태: **0단계(뼈대, 불변식 검사기 틀) 완료.** 설계 문서를 먼저 쓰고 단계별로 구현한다.
+> 상태: **0~4단계 완료** (뼈대, PG mock, 포인트 지갑, 카드 결제, 콜백 수신함). 설계 문서를 먼저 쓰고 단계별로 구현한다.
 
 ## 왜 만드나
 
@@ -103,7 +103,7 @@ flowchart LR
 | 1 | PG mock (장애 주입, 각본·확률 모드) | 완료 |
 | 2 | 포인트 지갑 (차감 방식 세 가지 비교) | 완료 · [측정 결과](docs/measurements/02-wallet-deduction.md) |
 | 3 | 카드 결제 (상태 기계, 멱등 키, 결과 모름, 복구) | 완료 |
-| 4 | 콜백 수신함 (DB 큐, 선점·리스·선점 토큰) | 예정 |
+| 4 | 콜백 수신함 (DB 큐, 선점·리스·선점 토큰) | 완료 |
 | 5 | 복합 결제와 환불 | 예정 |
 | 6 | 대사 | 예정 |
 | 7 | 벤더 이중화와 자동 전환 (가중 라우팅, 차단과 복귀, 정책 비교) | 예정 |
@@ -221,10 +221,11 @@ curl 'localhost:8090/pg/v1/payments?merchantPaymentId=pay-1'
 ### "처리됐는데 응답만 못 받은" 결제를 직접 보기
 
 ```bash
-# 2번 결제의 승인을 PG 가 처리한 뒤 응답만 타임아웃으로 떨어뜨린다
+# 2번 결제의 승인을 PG 가 처리한 뒤 응답만 타임아웃으로 떨어뜨린다. 콜백도 잃어버린다
 curl -X PUT localhost:8090/pg/admin/scenarios/2 -H 'Content-Type: application/json' -d '{
   "steps": [{ "operation": "APPROVE", "onCall": 1,
-              "plan": { "responseFault": "TIMEOUT", "processBeforeFault": true } }]
+              "plan": { "responseFault": "TIMEOUT", "processBeforeFault": true,
+                        "callback": { "drop": true } } }]
 }'
 
 # 두 번째로 만드는 결제가 3초 뒤 202 PENDING 으로 돌아온다. 실패가 아니다
@@ -237,7 +238,33 @@ curl localhost:8080/api/v1/payments/2 -H 'X-Member-Id: 1'   # APPROVED
 curl localhost:8080/internal/invariants          # 위반 없음
 ```
 
+콜백을 잃지 않으면(`"callback"` 을 빼면) 복구를 기다릴 필요가 없다. 콜백이 먼저 확정해서 요청이 3초 뒤 200 APPROVED 로 돌아온다.
+
 장애 설정은 메모리에 있어서 pg-mock 을 다시 띄우면 지워진다. 장부(`pg_transaction`)와 콜백 기록(`pg_callback_log`)만 DB 에 남는다.
+
+### 콜백만으로 확정되는 것 보기
+
+결제 서버는 승인 요청에 자기 콜백 주소(`ledger.callback.base-url`)를 실어 보낸다. PG 가 보낸 콜백은 `pg_callback_inbox` 에 저장만 하고, 워커가 선점해서 PG 를 조회한 뒤 결제에 적용한다.
+
+복구를 끄고(`--ledger.recovery.enabled=false`) 위의 "처리한 뒤 타임아웃" 각본을 걸면, 승인 요청이 타임아웃을 기다리는 동안 콜백이 먼저 결제를 확정한다.
+
+```sql
+-- 콜백 한 건이 어떻게 처리됐는지
+SELECT pg_event_id, status, attempt, claimed_by, last_error, processed_at - received_at AS took
+FROM pg_callback_inbox;
+
+-- 누가 PG 를 불렀는지. caller 가 CALLBACK 인 QUERY 가 워커의 조회다
+SELECT payment_id, operation, caller, result, elapsed_ms FROM payment_attempt ORDER BY id;
+```
+
+| 수신함 상태 | 뜻 |
+|---|---|
+| `PENDING` | 받아 두었고 아직 아무도 집지 않았다 |
+| `PROCESSING` | 워커가 선점했다. `locked_until` 이 지나면 다른 워커가 다시 집는다 |
+| `RETRY` | PG 조회가 실패했다. `next_attempt_at` 뒤에 다시 시도한다 (간격은 2초부터 두 배씩) |
+| `DONE` | PG 의 현재 상태를 결제에 적용했다 (이미 적용돼 있었던 경우 포함) |
+| `FAILED` | 다시 해도 소용없다: 모르는 결제, 읽을 수 없는 본문, PG 에 기록이 없는 콜백 |
+| `DEAD` | 재시도 한도(5번)를 넘었다. 결제는 건드리지 않았고 복구가 확정한다 |
 
 ## 불변식 검사기
 

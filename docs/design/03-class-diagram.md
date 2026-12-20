@@ -435,6 +435,7 @@ classDiagram
     }
 ```
 
+- 구현하면서 달라진 이름(4단계): `PgCallbackController`는 `CallbackController`, `CallbackInbox`와 `ClaimableQueue`는 `CallbackInboxRepository` 하나다(`claim`, `finish`). 부수효과 큐가 생기는 5단계에 공통 부분을 뽑는다. `FailureClassifier`와 `BackoffPolicy`는 따로 두지 않고 `CallbackWorker` 안의 분기와 식 한 줄이다. 완료·재시도·실패·포기는 `finish` 하나이고 선점 토큰이 일치할 때만 성공한다.
 - 수신함과 부수효과는 같은 선점 규칙을 쓴다. `ClaimableQueue`가 선점·완료·재시도·반납을 맡고, 완료류 메서드는 전부 선점 토큰을 받아 일치할 때만 성공한다.
 - 워커 넷(`CallbackWorker`, `SideEffectWorker`, `RecoveryWorker`, `ReconciliationJob`)의 쓰기는 모두 `PaymentApplier`를 거친다.
 - 단일 실행 잠금은 `ReconciliationJob`에만 건다. 나머지 워커는 겹쳐도 결과가 같게 만들었으므로 걸지 않는다.

@@ -188,7 +188,7 @@ erDiagram
 | `payment` | (`pg_vendor`, `pg_transaction_key`) | 콜백과 대사에서 결제 찾기 |
 | `payment` | (`member_id`, `status`) | V8 검사 |
 | `wallet_ledger` | (`wallet_id`, `created_at`) | 지갑별 이력, V1 검사 |
-| `pg_callback_inbox` | (`status`, `next_attempt_at`) WHERE `status <> 'DONE'` | 선점 후보 찾기. 끝난 행이 대부분이라 작게 유지된다 |
+| `pg_callback_inbox` | (`received_at`) WHERE `status IN ('PENDING','RETRY','PROCESSING')` | 선점 후보 찾기. 끝난 행(DONE, FAILED, DEAD)이 대부분이라 작게 유지된다 |
 | `side_effect` | (`status`, `next_attempt_at`) WHERE `status <> 'DONE'` | 위와 같음 |
 | `payment_attempt` | (`payment_id`, `created_at`) | 결제별 호출 이력 |
 | `reconciliation_diff` | (`handling`) WHERE `handling = 'NEEDS_REVIEW'` | 사람이 볼 건 조회 |
@@ -201,7 +201,7 @@ SET status       = 'PROCESSING',
     claim_token  = :token,
     claimed_by   = :instance,
     claimed_at   = now(),
-    locked_until = now() + interval '5 minutes',
+    locked_until = now() + :lease,
     attempt      = i.attempt + 1
 WHERE i.id IN (
     SELECT id
@@ -212,7 +212,7 @@ WHERE i.id IN (
     LIMIT :batch
     FOR UPDATE SKIP LOCKED
 )
-RETURNING i.id, i.pg_vendor, i.pg_event_id, i.pg_transaction_key, i.claim_token, i.claimed_at;
+RETURNING i.id, i.pg_vendor, i.pg_event_id, i.payload, i.claim_token, i.attempt;
 ```
 
 ---

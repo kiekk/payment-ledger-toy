@@ -185,7 +185,7 @@ sequenceDiagram
     end
 
     note over A,PG: 트랜잭션 밖
-    A->>PG: GET /pg/v1/payments/{transactionKey}
+    A->>PG: GET /pg/v1/payments?merchantPaymentId={결제 ID}
     PG-->>A: 현재 상태
 
     rect rgb(235, 245, 255)
@@ -200,6 +200,8 @@ sequenceDiagram
 
 - 수신은 저장만 한다. 응답의 뜻은 "처리됐다"가 아니라 "저장됐다"이다.
 - 워커는 콜백의 내용이 아니라 PG의 현재 상태를 적용한다. 그래서 콜백의 순서가 바뀌어도 결과가 같다(X-7).
+- 조회는 콜백에 적힌 거래 키가 아니라 결제 ID로 한다. 복구가 쓰는 조회와 같고, 콜백에 적힌 키를 믿지 않아도 된다.
+- PG가 "취소됨"이라고 답하면 환불 요청이 없었어도 결제를 `CANCELED`로 바꾼다(끝난 결제는 제외). 기준은 PG의 현재 상태다.
 - 선점 문장은 `FOR UPDATE SKIP LOCKED`로 후보를 고르는 한 문장이다. 처리하는 동안에는 DB 잠금을 쥐지 않는다.
 
 ---
