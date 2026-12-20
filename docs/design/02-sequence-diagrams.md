@@ -70,7 +70,7 @@ sequenceDiagram
     API->>DB: UPDATE wallet SET balance = balance - 3000, held = held + 3000 WHERE balance >= 3000
     alt 0행 (잔액 부족)
         note over API,DB: 롤백. 결제를 만들지 않는다
-        API-->>M: 400 잔액 부족
+        API-->>M: 422 잔액 부족
     end
     API->>DB: 원장 INSERT (HOLD, ref = 결제 ID)
     end

@@ -189,7 +189,7 @@ erDiagram
 | `payment` | (`member_id`, `status`) | V8 검사 |
 | `wallet_ledger` | (`wallet_id`, `created_at`) | 지갑별 이력, V1 검사 |
 | `pg_callback_inbox` | (`received_at`) WHERE `status IN ('PENDING','RETRY','PROCESSING')` | 선점 후보 찾기. 끝난 행(DONE, FAILED, DEAD)이 대부분이라 작게 유지된다 |
-| `side_effect` | (`status`, `next_attempt_at`) WHERE `status <> 'DONE'` | 위와 같음 |
+| `side_effect` | (`created_at`) WHERE `status IN ('PENDING','RETRY','PROCESSING')` | 위와 같음 |
 | `payment_attempt` | (`payment_id`, `created_at`) | 결제별 호출 이력 |
 | `reconciliation_diff` | (`handling`) WHERE `handling = 'NEEDS_REVIEW'` | 사람이 볼 건 조회 |
 

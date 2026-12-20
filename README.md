@@ -2,7 +2,7 @@
 
 포인트 지갑과 카드 결제를 가진 작은 결제 서버를 만들고, **장애를 일부러 내는 PG mock** 앞에서 돈이 맞는지를 검사기로 증명하는 학습용 프로젝트.
 
-> 상태: **0~4단계 완료** (뼈대, PG mock, 포인트 지갑, 카드 결제, 콜백 수신함). 설계 문서를 먼저 쓰고 단계별로 구현한다.
+> 상태: **0~5단계 완료** (뼈대, PG mock, 포인트 지갑, 카드 결제, 콜백 수신함, 복합 결제와 환불). 설계 문서를 먼저 쓰고 단계별로 구현한다.
 
 ## 왜 만드나
 
@@ -104,7 +104,7 @@ flowchart LR
 | 2 | 포인트 지갑 (차감 방식 세 가지 비교) | 완료 · [측정 결과](docs/measurements/02-wallet-deduction.md) |
 | 3 | 카드 결제 (상태 기계, 멱등 키, 결과 모름, 복구) | 완료 |
 | 4 | 콜백 수신함 (DB 큐, 선점·리스·선점 토큰) | 완료 |
-| 5 | 복합 결제와 환불 | 예정 |
+| 5 | 복합 결제와 환불 (포인트 보류·확정·해제, 아웃박스로 PG 취소) | 완료 |
 | 6 | 대사 | 예정 |
 | 7 | 벤더 이중화와 자동 전환 (가중 라우팅, 차단과 복귀, 정책 비교) | 예정 |
 | 8 | 서버 2대, 강제 종료 시험 | 예정 |
@@ -162,10 +162,15 @@ curl -X POST localhost:8080/api/v1/wallets/charge -H 'Content-Type: application/
   -H 'X-Member-Id: 1' -H 'Idempotency-Key: charge-1' -d '{"amount":10000}'
 curl localhost:8080/api/v1/wallets/me -H 'X-Member-Id: 1'
 
-# 카드 결제와 조회. 승인·실패는 200, 확인 중이면 202 와 PENDING 이다
+# 결제와 조회. 승인·실패는 200, 확인 중이면 202 와 PENDING 이다
+# pointAmount 는 생략하면 0 이다. 잔액이 모자라면 422 이고 결제를 만들지 않는다
 curl -X POST localhost:8080/api/v1/payments -H 'Content-Type: application/json' \
-  -H 'X-Member-Id: 1' -H 'Idempotency-Key: pay-key-1' -d '{"orderId":"order-1","cardAmount":7000}'
+  -H 'X-Member-Id: 1' -H 'Idempotency-Key: pay-key-1' \
+  -d '{"orderId":"order-1","cardAmount":7000,"pointAmount":3000}'
 curl localhost:8080/api/v1/payments/1 -H 'X-Member-Id: 1'
+
+# 전액 환불. 202 PENDING 으로 돌아오고, 워커가 PG 취소를 끝내면 CANCELED 가 되며 포인트가 돌아온다
+curl -X POST localhost:8080/api/v1/payments/1/cancel -H 'X-Member-Id: 1'
 
 # 차감 방식 비교 측정 (빌드에는 포함되지 않는다)
 ./gradlew :apps:payment-api:benchmark
@@ -265,6 +270,17 @@ SELECT payment_id, operation, caller, result, elapsed_ms FROM payment_attempt OR
 | `DONE` | PG 의 현재 상태를 결제에 적용했다 (이미 적용돼 있었던 경우 포함) |
 | `FAILED` | 다시 해도 소용없다: 모르는 결제, 읽을 수 없는 본문, PG 에 기록이 없는 콜백 |
 | `DEAD` | 재시도 한도(5번)를 넘었다. 결제는 건드리지 않았고 복구가 확정한다 |
+
+### 환불이 어떻게 끝나는지 보기
+
+환불 요청은 PG 를 부르지 않는다. 결제를 `CANCEL_REQUESTED` 로 바꾸고 "PG 취소를 해야 한다"는 행을 같은 트랜잭션에서 `side_effect` 에 남긴다. 워커가 커밋 뒤에 그 행을 선점해 PG 를 조회하고, 승인 상태면 취소를 부르고, 취소가 확정된 뒤에만 결제를 `CANCELED` 로 바꾸며 포인트를 돌려준다.
+
+```sql
+SELECT effect_type, status, attempt, last_error FROM side_effect;
+SELECT entry_type, balance_delta, held_delta, ref_id FROM wallet_ledger ORDER BY id;   -- HOLD, CAPTURE, REFUND
+```
+
+PG 취소를 "처리한 뒤 타임아웃"으로 만들어도(`"operation": "CANCEL"` 각본) 취소는 한 번만 나간다. 다음 시도가 조회부터 해서 이미 취소된 것을 보기 때문이다. PG 취소가 계속 실패하면 부수효과는 `DEAD`, 결제는 `CANCEL_REQUESTED` 로 남는다. 카드는 취소되지 않았는데 포인트만 돌려주는 일은 없다.
 
 ## 불변식 검사기
 
