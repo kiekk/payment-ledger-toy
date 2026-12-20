@@ -118,6 +118,9 @@ class ScenarioFaultTest : PgMockTestSupport() {
         val callbacks = receiver.awaitCount(3)
         assertEquals(3, callbacks.size)
         assertEquals(1, callbacks.map { it.eventId }.toSet().size)
+        // 전송 기록은 수신 측이 응답한 뒤에 남는다. 마지막 기록이 써질 때까지 잠깐 기다린다.
+        val deadline = System.currentTimeMillis() + 2_000
+        while (callbackLog().size < 3 && System.currentTimeMillis() < deadline) Thread.sleep(20)
         assertEquals(3, callbackLog().count { it == "SENT" })
     }
 
