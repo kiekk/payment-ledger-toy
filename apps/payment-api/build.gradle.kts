@@ -31,11 +31,14 @@ tasks.test {
 
 // ./gradlew :apps:payment-api:benchmark
 tasks.register<Test>("benchmark") {
-    description = "차감 방식별 처리량과 응답 시간을 잰다. 결과는 build/reports/benchmark 에 남는다."
+    description = "빌드에서 뺀 측정과 시험(차감 방식, 벤더 장애, 서버 2대)을 돌린다. 결과는 build/reports/benchmark 에 남는다."
     group = "verification"
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform { includeTags("benchmark") }
+    // 서버 2대 시험은 결제 서버의 실행 파일도 별도 프로세스로 띄운다.
+    dependsOn(tasks.bootJar)
+    systemProperty("paymentapi.jar", tasks.bootJar.get().archiveFile.get().asFile.absolutePath)
     outputs.upToDateWhen { false }
     testLogging { showStandardStreams = true }
 }
