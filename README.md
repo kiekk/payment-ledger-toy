@@ -2,7 +2,7 @@
 
 포인트 지갑과 카드 결제를 가진 작은 결제 서버를 만들고, **장애를 일부러 내는 PG mock** 앞에서 돈이 맞는지를 검사기로 증명하는 학습용 프로젝트.
 
-> 상태: **0~8단계 완료** (뼈대, PG mock, 포인트 지갑, 카드 결제, 콜백 수신함, 복합 결제와 환불, 대사, 벤더 이중화와 자동 전환, 서버 2대 시험). 완료 기준 1, 2번을 [서버 2대 시험](docs/measurements/08-two-servers.md)으로 확인했다. 설계 문서를 먼저 쓰고 단계별로 구현한다.
+> 상태: **0~9단계 완료** (뼈대, PG mock, 포인트 지갑, 카드 결제, 콜백 수신함, 복합 결제와 환불, 대사, 벤더 이중화와 자동 전환, 서버 2대 시험, Kafka 비교). 완료 기준 1, 2번을 [서버 2대 시험](docs/measurements/08-two-servers.md)으로 확인했다. 설계 문서를 먼저 쓰고 단계별로 구현한다.
 
 ## 왜 만드나
 
@@ -109,7 +109,7 @@ flowchart LR
 | 7-1 | 벤더 이중화와 자동 전환 (가중 라우팅, 건강 판정, 차단과 복귀) | 완료 |
 | 7-2 | 확인 중인 결제의 정책 비교 (`WAIT`, `RETRY_OTHER_VENDOR`), 전환 횟수 측정 | 완료 · [측정 결과](docs/measurements/07-vendor-failover.md) |
 | 8 | 서버 2대, 강제 종료 시험 (종료 처리, 장애 주입 속 1만 건) | 완료 · [측정 결과](docs/measurements/08-two-servers.md) |
-| 9 | 콜백 처리를 Kafka로 바꿔 비교 | 예정 |
+| 9 | 콜백 처리를 Kafka로 바꿔 비교 (`ledger.callback.transport`) | 완료 · [측정 결과](docs/measurements/09-callback-kafka.md) |
 
 ## 설계 문서
 
@@ -129,6 +129,7 @@ flowchart LR
 | JDK | 21 |
 | DB | PostgreSQL |
 | 마이그레이션 | Flyway |
+| 메시지 브로커 | Kafka (9단계의 비교용. 기본 설정에서는 쓰지 않는다) |
 | 테스트 | JUnit 5, Testcontainers |
 | 빌드 | Gradle (Kotlin DSL), 멀티 모듈 |
 
@@ -177,6 +178,10 @@ curl -X POST localhost:8080/api/v1/payments/1/cancel -H 'X-Member-Id: 1'
 # 측정과 시험 (빌드에는 포함되지 않는다)
 ./gradlew :apps:payment-api:benchmark                                  # 전부
 ./gradlew :apps:payment-api:benchmark --tests '*TwoServerChaos*'       # 서버 2대, 장애 주입, 강제 종료 (약 7분)
+
+# 콜백을 Kafka 로 받는다 (기본은 DB 수신함). 브로커가 먼저 떠 있어야 한다.
+docker compose up -d kafka
+./gradlew :apps:payment-api:bootRun --args='--ledger.callback.transport=KAFKA'
 
 # 결제 서버를 한 대 더 띄운다 (포트와 이름만 바꾼다). 같은 DB 와 같은 PG 를 쓴다.
 LEDGER_INSTANCE_ID=api-2 ./gradlew :apps:payment-api:bootRun --args='--server.port=8081'
@@ -276,6 +281,17 @@ SELECT payment_id, operation, caller, result, elapsed_ms FROM payment_attempt OR
 | `DONE` | PG 의 현재 상태를 결제에 적용했다 (이미 적용돼 있었던 경우 포함) |
 | `FAILED` | 다시 해도 소용없다: 모르는 결제, 읽을 수 없는 본문, PG 에 기록이 없는 콜백 |
 | `DEAD` | 재시도 한도(5번)를 넘었다. 결제는 건드리지 않았고 복구가 확정한다 |
+
+### 콜백을 Kafka 로 받기
+
+`ledger.callback.transport=KAFKA` 면 콜백을 수신함 테이블 대신 벤더별 토픽(`pg-callbacks.A`, `pg-callbacks.B`)에 넣고, 소비자 그룹이 읽어 처리한다. 콜백을 보고 무엇을 적용할지 판단하는 코드는 DB 수신함과 같다.
+
+- 브로커가 기록했다고 답한 뒤에 PG 에 200 을 준다. 넣지 못하면 5xx 를 주고 PG 가 다시 보낸다.
+- 중복은 걸러 내지 않는다. 처리할 때마다 PG 를 조회해 현재 상태를 적용하므로 여러 번 처리해도 결과가 같다.
+- PG 조회가 실패하면 그 파티션을 멈추고 간격을 늘려 다시 읽는다. 한도(5번)를 넘거나 다시 해도 소용없는 콜백은 포기 토픽(`pg-callbacks.<벤더>.dlt`)으로 옮긴다.
+- 오프셋은 처리를 끝낸 뒤에 커밋한다. 처리 중에 서버가 죽으면 다른 서버가 다시 읽는다.
+
+같은 서버 2대 시험을 두 방식으로 돌린 결과와 두 방식의 차이는 [측정 09](docs/measurements/09-callback-kafka.md)에 있다. 둘 다 불변식 위반 0 이었다.
 
 ### 환불이 어떻게 끝나는지 보기
 

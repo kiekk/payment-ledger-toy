@@ -548,6 +548,7 @@ classDiagram
 - `VendorHealth`는 직접 구현한다. 라이브러리의 서킷 브레이커를 쓰면 "지속 시간 조건"(S-6)과 "가중치를 단계적으로 되돌리는 복귀"(S-9)를 넣기 어렵고, 판정 과정을 재서 보여 주는 것이 이 단계의 목적이기 때문이다.
 - 구현하면서 달라진 이름(7-1단계): `PgRouter`는 `VendorRouter`(`pick`), `clientOf`는 `PgClients.get`이다. `VendorHealthRegistry`와 벤더별 `VendorHealth`는 `VendorHealth` 하나로 합쳤다(벤더별 상태는 안쪽에 둔다). `CallOutcome` 대신 `record(vendor, failed, elapsed)`로 받고, `VendorHealthEventRecorder`는 상태가 바뀔 때 불리는 콜백이다.
 - 7-2단계: 정책은 `PendingPolicy`(설정 `ledger.pg.pending-policy`)이고 `PaymentService.retryOnOtherVendor` 가 처리한다. 포기한 PG 취소 기록(FAILED, DEAD)은 뒤늦은 승인이 확인되면 `SideEffectRepository.insertOrRearm` 으로 다시 실행 대상이 된다.
+- 9단계: 콜백을 쌓아 두는 곳을 `CallbackIntake` 로 뺐다(`DbQueueCallbackIntake`, `KafkaCallbackIntake`). 콜백을 보고 무엇을 적용할지는 `CallbackResolver` 가 판단하고, DB 큐의 `CallbackWorker` 와 Kafka 의 `CallbackKafkaConsumer` 가 같이 쓴다.
 - 8단계: `ServerInstance` 가 서버 이름(`ledger.instance-id`)과 종료 여부를 갖는다. 워커와 복구는 종료가 시작되면 새로 집지 않고, 선점해 둔 나머지를 `release` 로 돌려놓는다. 확인 단계(HALF_OPEN)는 실패 한 건이 아니라 단계의 실패율로 판정한다.
 - 가중치 0 은 대기 벤더다. 평소에는 받지 않고 다른 벤더가 모두 차단일 때만 받는다.
 - 차단 중인 벤더의 수신함·부수효과 행은 `ClaimableQueue.release`로 선점을 반납한다. 시도 횟수를 되돌린다.
