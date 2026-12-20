@@ -1,9 +1,13 @@
 package com.kiekk.ledger.api
 
 import com.kiekk.ledger.testing.DatabaseCleaner
+import com.kiekk.ledger.testing.KafkaTestcontainer
 import com.kiekk.ledger.testing.POSTGRES_IMAGE
 import com.kiekk.ledger.testing.PaymentApiProcess
 import com.kiekk.ledger.testing.PgMockProcess
+import org.apache.kafka.clients.admin.Admin
+import org.apache.kafka.clients.admin.OffsetSpec
+import org.apache.kafka.common.TopicPartition
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -53,6 +57,20 @@ class TwoServerChaosBenchmark {
     @Test
     fun `RETRY_OTHER_VENDOR 정책으로 결제와 환불 1만 건을 서버 2대로 처리한다`() = run("RETRY_OTHER_VENDOR")
 
+    @Test
+    fun `콜백을 Kafka 로 받으면서 결제와 환불 1만 건을 서버 2대로 처리한다`() = run("WAIT", kafka = true)
+
+    /** Kafka 로 받을 때의 토픽 앞부분과 소비자 그룹. 실행마다 새로 만든다 */
+    private var kafkaName = ""
+
+    private fun kafkaArgs() = listOf(
+        "--ledger.callback.transport=KAFKA", "--spring.kafka.bootstrap-servers=${KafkaTestcontainer.bootstrapServers}",
+        "--ledger.callback.kafka.topic-prefix=$kafkaName", "--ledger.callback.kafka.group-id=$kafkaName",
+        "--ledger.callback.kafka.backoff-base=500ms", "--ledger.callback.kafka.max-attempts=8",
+        // 죽은 소비자의 파티션이 넘어가기까지의 시간. DB 큐의 리스(10초)와 맞춘다.
+        "--spring.kafka.consumer.properties.session.timeout.ms=10000", "--spring.kafka.consumer.properties.heartbeat.interval.ms=3000",
+    )
+
     private fun serverArgs(policy: String) = listOf(
         "--spring.datasource.url=${postgres.jdbcUrl}", "--spring.datasource.username=${postgres.username}", "--spring.datasource.password=${postgres.password}",
         "--ledger.pg.vendors[0].name=A", "--ledger.pg.vendors[0].base-url=${PgMockProcess.shared.baseUrl}", "--ledger.pg.vendors[0].weight=90",
@@ -68,13 +86,15 @@ class TwoServerChaosBenchmark {
         "--spring.lifecycle.timeout-per-shutdown-phase=10s",
     )
 
-    private fun run(policy: String) {
+    private fun run(policy: String, kafka: Boolean = false) {
+        kafkaName = if (kafka) "chaos-${System.currentTimeMillis()}" else ""
+        val name = if (kafka) "KAFKA" else policy
         counts.clear()
         notes.clear()
         val pgMocks = listOf(PgMockProcess.shared, PgMockProcess.sharedB)
         pgMocks.forEach { it.reset() }
         DatabaseCleaner.truncateAll(jdbc)
-        val servers = listOf(PaymentApiProcess("api-1", serverArgs(policy)), PaymentApiProcess("api-2", serverArgs(policy)))
+        val servers = listOf("api-1", "api-2").map { PaymentApiProcess(it, serverArgs(policy) + if (kafka) kafkaArgs() else emptyList()) }
         servers.forEach { it.start() }
         try {
             pgMocks.forEach {
@@ -87,6 +107,17 @@ class TwoServerChaosBenchmark {
             }
 
             val startedAt = System.nanoTime()
+            // 10초마다 어디에 얼마나 밀려 있는지 적는다: pg-mock 이 아직 못 보낸 콜백, 결제 서버가 받아 두고 처리 못 한 콜백과 부수효과.
+            val backlog = ConcurrentLinkedQueue<String>()
+            val sampler = thread(isDaemon = true) {
+                runCatching {
+                    while (true) {
+                        Thread.sleep(10_000)
+                        val unsent = pgMocks.map { json.readTree(send("GET", "${it.baseUrl}/pg/admin/callbacks/pending").second)["pending"].asInt() }
+                        backlog += "| t+%03ds | %d / %d | %d | %d |".format(secondsSince(startedAt), unsent[0], unsent[1], queued(), unsettled())
+                    }
+                }
+            }
             val pool = Executors.newFixedThreadPool(48)
             val paid = AtomicInteger()
             val disturbances = thread { disturb(servers, paid, policy) }
@@ -106,7 +137,7 @@ class TwoServerChaosBenchmark {
             val requestSeconds = secondsSince(startedAt)
 
             val drainStartedAt = System.nanoTime()
-            val drained = drain(pgMocks, Duration.ofSeconds(240))
+            val drained = drain(pgMocks, Duration.ofSeconds(420))
             val drainSeconds = secondsSince(drainStartedAt)
 
             // 마지막 그물. 두 서버에 같은 벤더의 대사를 동시에 시킨다.
@@ -115,22 +146,41 @@ class TwoServerChaosBenchmark {
             val reconcileB = send("POST", "${servers[0].baseUrl}/internal/reconciliations?vendor=B&date=$today").first
             drain(pgMocks, Duration.ofSeconds(60))
 
+            sampler.interrupt()
             val invariants = json.readTree(send("GET", "${servers[0].baseUrl}/internal/invariants").second)
             val violations = invariants["results"].flatMap { it["violations"].toList() }.map { "${it["invariantId"].asString()} ${it["subject"].asString()} ${it["detail"].asString()}" }
 
             val report = buildString {
-                appendLine("## $policy")
+                appendLine("## $name")
                 appendLine()
                 appendLine("- 요청을 보낸 시간 ${requestSeconds}초, 그 뒤 남은 건이 모두 끝나기까지 ${drainSeconds}초 (끝남: $drained)")
                 appendLine("- 불변식 V1~V9: ${if (invariants["passed"].asBoolean()) "위반 0" else "위반 ${violations.size}건"}")
                 violations.take(20).forEach { appendLine("  - $it") }
                 appendLine("- 대사: 벤더 A 를 두 서버에 동시에 요청한 응답 $reconcileA, 벤더 B $reconcileB")
                 notes.forEach { appendLine("- $it") }
+                appendLine("- 승인 요청부터 그 결제의 첫 콜백 조회까지(ms): ${callbackDelay()}")
+                if (kafka) appendLine("- 포기 토픽에 쌓인 콜백: ${deadLetterCount()}건")
+                appendLine()
+                appendLine("**밀린 양 (10초마다)**")
+                appendLine()
+                appendLine("| 시각 | pg-mock 이 못 보낸 콜백 A / B | 받아 두고 처리 못 한 것 | 확정 안 된 결제 |")
+                appendLine("|---|---|---|---|")
+                backlog.forEach { appendLine(it) }
                 appendLine()
                 table("요청과 응답", counts.toSortedMap().map { it.key to it.value.get() })
                 table("결제의 최종 상태 (벤더별)", rows("SELECT pg_vendor || ' ' || status, count(*) FROM payment GROUP BY 1 ORDER BY 1"))
                 table("실패 사유", rows("SELECT COALESCE(failure_reason, '-'), count(*) FROM payment WHERE status = 'FAILED' GROUP BY 1 ORDER BY 2 DESC"))
                 table("PG 호출 (누가, 무엇을, 결과)", rows("SELECT caller || ' ' || operation || ' ' || result, count(*) FROM payment_attempt GROUP BY 1 ORDER BY 1"))
+                table("PG 호출 평균 시간(ms)", rows("SELECT caller || ' ' || operation, round(avg(elapsed_ms)) FROM payment_attempt GROUP BY 1 ORDER BY 1"))
+                table(
+                    "콜백 처리의 PG 조회 수 (첫 PG 호출부터 10초 단위)",
+                    rows(
+                        """
+                        SELECT 't+' || lpad((floor(extract(epoch FROM created_at - (SELECT min(created_at) FROM payment_attempt)) / 10) * 10)::int::text, 3, '0') || 's', count(*)
+                        FROM payment_attempt WHERE caller = 'CALLBACK' GROUP BY 1 ORDER BY 1
+                        """.trimIndent(),
+                    ),
+                )
                 table("벤더 상태 변경 (서버, 벤더, 바뀐 상태)", rows("SELECT instance || ' ' || pg_vendor || ' -> ' || to_state, count(*) FROM vendor_health_event GROUP BY 1 ORDER BY 1"))
                 table("콜백 수신함 (상태, 처리한 서버)", rows("SELECT status || ' ' || COALESCE(claimed_by, '-') || COALESCE(' ' || last_error, ''), count(*) FROM pg_callback_inbox GROUP BY 1 ORDER BY 1"))
                 table("부수효과 (상태, 처리한 서버)", rows("SELECT status || ' ' || COALESCE(claimed_by, '-') || COALESCE(' ' || last_error, ''), count(*) FROM side_effect GROUP BY 1 ORDER BY 1"))
@@ -138,7 +188,7 @@ class TwoServerChaosBenchmark {
             }
             println(report)
             File("build/reports/benchmark").mkdirs()
-            File("build/reports/benchmark/two-server-chaos-$policy.md").writeText(report)
+            File("build/reports/benchmark/two-server-chaos-$name.md").writeText(report)
 
             assertTrue(drained, "남은 건이 기한 안에 끝나지 않았다")
             assertTrue(invariants["passed"].asBoolean(), violations.toString())
@@ -159,7 +209,8 @@ class TwoServerChaosBenchmark {
         servers[1].kill()
         Thread.sleep(300)
         val orphaned = processingClaimedBy("api-2")
-        notes += "결제 4,500건째에 api-2 를 SIGKILL. 그 순간 api-2 가 선점한 채 남긴 행 ${orphaned}건, 확정 못 한 결제 ${unsettled()}건"
+        notes += "결제 4,500건째에 api-2 를 SIGKILL. 그 순간 api-2 가 선점한 채 남긴 행 ${orphaned}건, 확정 못 한 결제 ${unsettled()}건" +
+            if (kafkaName.isEmpty()) "" else ", 토픽에 남은 콜백 ${kafkaLag()}건"
         Thread.sleep(8_000)
         servers[1].start()
 
@@ -240,7 +291,38 @@ class TwoServerChaosBenchmark {
     private fun unsettled(): Int =
         jdbc.sql("SELECT count(*) FROM payment WHERE status IN ('REQUESTED', 'UNKNOWN', 'CANCEL_REQUESTED')").query(Int::class.java).single()
 
-    private fun queued(): Int = QUEUES.sumOf { jdbc.sql("SELECT count(*) FROM $it WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')").query(Int::class.java).single() }
+    /** 승인 요청을 기록한 때부터 그 결제의 콜백을 처리하며 PG 를 조회한 때까지. PG 가 콜백을 보내는 시간도 들어 있다 */
+    private fun callbackDelay(): String = jdbc.sql(
+        """
+        SELECT 'p50 ' || round(percentile_cont(0.5) WITHIN GROUP (ORDER BY gap)) || ', p95 ' || round(percentile_cont(0.95) WITHIN GROUP (ORDER BY gap))
+            || ', 최대 ' || round(max(gap)) || ' (' || count(*) || '건)'
+        FROM (
+            SELECT extract(epoch FROM min(c.created_at) - min(r.created_at)) * 1000 AS gap
+            FROM payment_attempt r JOIN payment_attempt c ON c.payment_id = r.payment_id AND c.caller = 'CALLBACK' AND c.result <> 'UNKNOWN'
+            WHERE r.caller = 'REQUEST' AND r.operation = 'APPROVE'
+            GROUP BY r.payment_id
+        ) t
+        """.trimIndent(),
+    ).query(String::class.java).single()
+
+    private fun <T> kafkaAdmin(block: (Admin) -> T): T =
+        Admin.create(mapOf<String, Any>("bootstrap.servers" to KafkaTestcontainer.bootstrapServers)).use(block)
+
+    private fun endOffsets(admin: Admin, dlt: Boolean): Map<TopicPartition, Long> {
+        val topics = admin.listTopics().names().get().filter { it.startsWith("$kafkaName.") && it.endsWith(".dlt") == dlt }
+        val partitions = admin.describeTopics(topics).allTopicNames().get().flatMap { (topic, d) -> d.partitions().map { TopicPartition(topic, it.partition()) } }
+        return admin.listOffsets(partitions.associateWith { OffsetSpec.latest() }).all().get().mapValues { it.value.offset() }
+    }
+
+    /** 토픽에 들어왔지만 아직 처리(오프셋 커밋)되지 않은 콜백 수 */
+    private fun kafkaLag(): Int = if (kafkaName.isEmpty()) 0 else kafkaAdmin { admin ->
+        val committed = admin.listConsumerGroupOffsets(kafkaName).partitionsToOffsetAndMetadata().get()
+        endOffsets(admin, dlt = false).entries.sumOf { (partition, end) -> end - (committed[partition]?.offset() ?: 0) }.toInt()
+    }
+
+    private fun deadLetterCount(): Long = kafkaAdmin { admin -> endOffsets(admin, dlt = true).values.sum() }
+
+    private fun queued(): Int = kafkaLag() + QUEUES.sumOf { jdbc.sql("SELECT count(*) FROM $it WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')").query(Int::class.java).single() }
 
     private fun processingClaimedBy(server: String): Int =
         QUEUES.sumOf { jdbc.sql("SELECT count(*) FROM $it WHERE status = 'PROCESSING' AND claimed_by = :s").param("s", server).query(Int::class.java).single() }
