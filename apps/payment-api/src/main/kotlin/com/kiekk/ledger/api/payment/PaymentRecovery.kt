@@ -1,5 +1,6 @@
 package com.kiekk.ledger.api.payment
 
+import com.kiekk.ledger.api.ServerInstance
 import com.kiekk.ledger.api.pg.PgQueryResult
 import com.kiekk.ledger.api.pg.VendorHealth
 import org.slf4j.LoggerFactory
@@ -31,6 +32,7 @@ class PaymentRecovery(
     private val applier: PaymentApplier,
     private val health: VendorHealth,
     private val properties: RecoveryProperties,
+    private val server: ServerInstance,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -40,6 +42,8 @@ class PaymentRecovery(
             // 결제를 맡은 벤더가 차단 중이면 쉰다. 다른 벤더에 물어봐도 답이 없고, 다른 벤더로 다시 보내면 이중 승인이 난다.
             .filter { health.allows(it.payment.pgVendor) }
             .count { target ->
+                // 종료가 시작됐으면 남은 결제는 다음 주기나 다른 서버에 맡긴다.
+                if (server.stopping) return@count false
             runCatching { recover(target) }
                 .onFailure { log.warn("결제 복구 실패 paymentId={} : {}", target.payment.id, it.toString()) }
                 .getOrDefault(false)

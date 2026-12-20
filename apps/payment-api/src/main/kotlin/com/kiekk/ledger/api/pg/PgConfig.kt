@@ -1,11 +1,11 @@
 package com.kiekk.ledger.api.pg
 
+import com.kiekk.ledger.api.ServerInstance
 import org.slf4j.LoggerFactory
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.jdbc.core.simple.JdbcClient
-import java.lang.management.ManagementFactory
 import java.time.Clock
 import java.time.Duration
 import java.util.Random
@@ -29,10 +29,10 @@ data class VendorHealthProperties(
     val sustain: Duration = Duration.ofSeconds(5),
     /** 차단한 뒤 이만큼 지나면 일부 요청으로 확인한다 */
     val openFor: Duration = Duration.ofSeconds(30),
-    /** 확인하는 동안 가중치에 곱하는 비율. 단계마다 [recoveryStepCalls] 번 성공하면 다음 단계로 간다 */
+    /** 확인하는 동안 가중치에 곱하는 비율. 단계마다 [recoveryStepCalls] 건 이상을 보고, 실패율이 기준 아래면 다음 단계로 간다 */
     val recoverySteps: List<Double> = listOf(0.1, 0.5),
     val recoveryStepCalls: Int = 5,
-    /** 단계마다 적어도 이만큼 머문다. 밀려 있던 조회가 한꺼번에 성공해도 그 안에는 다음 단계로 가지 않는다 */
+    /** 단계마다 적어도 이만큼 머문다. 밀려 있던 조회가 한꺼번에 몰려와도 그 안에는 다음 단계로 가지 않는다 */
     val recoveryStepHold: Duration = Duration.ofSeconds(5),
 )
 
@@ -84,8 +84,8 @@ class PgConfig {
     )
 
     @Bean
-    fun vendorHealth(properties: PgProperties, clock: Clock, jdbc: JdbcClient): VendorHealth {
-        val instance = ManagementFactory.getRuntimeMXBean().name.take(64)
+    fun vendorHealth(properties: PgProperties, clock: Clock, jdbc: JdbcClient, server: ServerInstance): VendorHealth {
+        val instance = server.id
         return VendorHealth(properties.vendors.map { it.name }, properties.health, clock) { transition ->
             log.warn("벤더 상태 변경 {} : {} -> {} ({})", transition.vendor, transition.from, transition.to, transition.reason)
             // 기록에 실패해도 결제 흐름을 막지 않는다.

@@ -1,5 +1,7 @@
 server:
   port: 8080
+  # 종료 신호를 받으면 새 요청을 받지 않고 진행 중인 요청을 끝낸 뒤 내려간다.
+  shutdown: graceful
 
 spring:
   application:
@@ -8,6 +10,15 @@ spring:
     url: jdbc:postgresql://localhost:${POSTGRES_PORT:5432}/payment
     username: ledger
     password: ledger
+  lifecycle:
+    # 진행 중인 요청이 끝나기를 기다리는 최대 시간
+    timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      shutdown:
+        # 주기 작업(복구, 폴링)이 하던 건을 끝낼 때까지 기다린다. 기다리지 않으면 PG 호출 도중에 끊긴다.
+        await-termination: true
+        await-termination-period: 20s
 
 management:
   endpoints:
@@ -16,6 +27,8 @@ management:
         include: health
 
 ledger:
+  # 이 서버의 이름. 선점 기록과 벤더 판정 기록에 남는다. 비우면 프로세스 ID 와 호스트 이름을 쓴다.
+  instance-id: ${LEDGER_INSTANCE_ID:}
   wallet:
     # 포인트 차감(보류) 방식: CONDITIONAL_UPDATE, PESSIMISTIC_LOCK, OPTIMISTIC_LOCK
     deduction-strategy: CONDITIONAL_UPDATE
@@ -47,7 +60,8 @@ ledger:
       sustain: 5s
       # 차단한 뒤 이만큼 지나면 줄인 가중치로 일부만 보내 확인한다.
       open-for: 30s
-      # 확인하는 동안 가중치에 곱하는 비율. 단계마다 recovery-step-calls 번 성공하면 다음 단계로 간다.
+      # 확인하는 동안 가중치에 곱하는 비율. 단계마다 recovery-step-calls 건 이상을 보고,
+      # 실패율이 기준 아래면 다음 단계로, 기준 이상이면 다시 차단한다.
       recovery-steps: [0.1, 0.5]
       recovery-step-calls: 5
       # 단계마다 적어도 이만큼 머문다. 밀려 있던 조회가 한꺼번에 성공해도 복귀가 한순간에 끝나지 않는다.
@@ -76,6 +90,8 @@ ledger:
       # 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다.
       backoff-base: 2s
       batch-size: 20
+      # 종료할 때, 수신 신호로 시작한 처리가 끝나기를 기다리는 시간
+      shutdown-wait: 20s
   reconciliation:
     enabled: true
     # 매일 00:10 UTC 에 전날 치 정산 파일과 비교한다.

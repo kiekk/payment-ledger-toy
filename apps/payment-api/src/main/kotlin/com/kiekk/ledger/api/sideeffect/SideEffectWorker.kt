@@ -1,5 +1,6 @@
 package com.kiekk.ledger.api.sideeffect
 
+import com.kiekk.ledger.api.ServerInstance
 import com.kiekk.ledger.api.payment.AttemptCaller
 import com.kiekk.ledger.api.payment.PaymentApplier
 import com.kiekk.ledger.api.payment.PaymentOutcome
@@ -17,7 +18,6 @@ import org.springframework.scheduling.annotation.EnableScheduling
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionTemplate
-import java.lang.management.ManagementFactory
 import java.time.Duration
 
 @ConfigurationProperties("ledger.side-effect.worker")
@@ -47,18 +47,24 @@ class SideEffectWorker(
     private val health: VendorHealth,
     private val transaction: TransactionTemplate,
     private val properties: SideEffectWorkerProperties,
+    private val server: ServerInstance,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
-    private val instanceId = ManagementFactory.getRuntimeMXBean().name.take(64)
 
     /** 선점할 수 있는 만큼 선점해서 실행한다. 완료(DONE)한 수를 돌려준다 */
     fun processOnce(): Int = claim().count { effect ->
+        // 종료가 시작됐으면 하던 건까지만 끝내고 나머지는 돌려놓는다.
+        if (server.stopping) {
+            sideEffects.queue.release(effect, Duration.ZERO)
+            return@count false
+        }
         runCatching { process(effect) }
             .onFailure { log.warn("부수효과 실행 실패 id={} : {}", effect.id, it.toString()) }
             .getOrDefault(false)
     }
 
-    fun claim(): List<ClaimedSideEffect> = sideEffects.claim(instanceId, properties.lease, properties.batchSize)
+    fun claim(): List<ClaimedSideEffect> =
+        if (server.stopping) emptyList() else sideEffects.claim(server.id, properties.lease, properties.batchSize)
 
     fun process(effect: ClaimedSideEffect): Boolean {
         val payment = payments.findById(effect.paymentId) ?: return fail(effect, "PAYMENT_NOT_FOUND")
