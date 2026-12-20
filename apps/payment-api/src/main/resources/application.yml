@@ -10,6 +10,23 @@ spring:
     url: jdbc:postgresql://localhost:${POSTGRES_PORT:5432}/payment
     username: ledger
     password: ledger
+  kafka:
+    # ledger.callback.transport 가 KAFKA 일 때만 쓴다. DB_QUEUE 면 브로커에 연결하지 않는다.
+    bootstrap-servers: localhost:${KAFKA_PORT:9092}
+    producer:
+      # 브로커가 기록한 뒤에 답한다. 답을 받아야 PG 에 200 을 준다.
+      acks: all
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 20
+    listener:
+      # 콜백 하나를 처리할 때마다 오프셋을 커밋한다.
+      ack-mode: manual-immediate
+      concurrency: 3
+      # 읽을 것이 없을 때 기다리는 시간. 다시 읽기(nack)로 쉬는 동안에도 이 시간 단위로만 깨어난다.
+      # 기본값(5초)이면 0.5초만 쉬려던 재시도가 그 소비자의 모든 파티션을 5초씩 멈춘다.
+      poll-timeout: 200ms
   lifecycle:
     # 진행 중인 요청이 끝나기를 기다리는 최대 시간
     timeout-per-shutdown-phase: 20s
@@ -80,6 +97,18 @@ ledger:
   callback:
     # PG 가 콜백을 보낼 이 서버의 주소. 비우면 콜백을 받지 않는다.
     base-url: http://localhost:${server.port}
+    # 받은 콜백을 쌓아 두는 곳: DB_QUEUE(수신함 테이블, 기본) 또는 KAFKA
+    transport: DB_QUEUE
+    kafka:
+      # 벤더마다 토픽을 따로 둔다: <prefix>.<벤더>, 포기한 콜백은 <prefix>.<벤더>.dlt
+      topic-prefix: pg-callbacks
+      group-id: payment-api-callbacks
+      partitions: 6
+      # 브로커의 답을 기다리는 시간. 넘으면 PG 에 5xx 를 준다.
+      send-timeout: 3s
+      max-attempts: 5
+      # 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다. 그동안 그 파티션은 멈춘다.
+      backoff-base: 2s
     worker:
       enabled: true
       # 수신 직후의 신호를 놓친 행, 다시 시도할 행, 리스가 지난 행을 이 주기로 집는다.

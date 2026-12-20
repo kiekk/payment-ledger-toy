@@ -1,4 +1,9 @@
 services:
+  # 콜백을 Kafka 로 받을 때만 필요하다 (ledger.callback.transport=KAFKA).
+  kafka:
+    image: apache/kafka:3.9.0
+    ports:
+      - "${KAFKA_PORT:-9092}:9092"
   postgres:
     image: postgres:17
     environment:
