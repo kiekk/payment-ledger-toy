@@ -54,8 +54,7 @@ class PaymentRecovery(
             // 조회가 실패했으면 아무것도 확정하지 않는다. 다음 주기에 다시 본다.
             is PgQueryResult.Unknown -> false
 
-            // 취소는 5단계에서 다룬다.
-            is PgQueryResult.Canceled -> false
+            is PgQueryResult.Canceled -> applier.apply(payment.id, PaymentOutcome.Canceled(result.transactionKey))
         }
     }
 

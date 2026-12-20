@@ -25,8 +25,24 @@ class PgMockProcess private constructor(
 ) {
     private val http = HttpClient.newHttpClient()
 
+    /**
+     * pg-mock 이 보내기로 한 콜백이 모두 나갈 때까지 기다린다.
+     * 콜백은 응답과 따로 나가므로, 기다리지 않으면 앞 테스트의 콜백이 다음 테스트에 섞인다.
+     */
+    fun awaitCallbacksDelivered(timeout: Duration = Duration.ofSeconds(10)) {
+        val request = HttpRequest.newBuilder(URI.create("$baseUrl/pg/admin/callbacks/pending")).GET().build()
+        val deadline = System.currentTimeMillis() + timeout.toMillis()
+        while (System.currentTimeMillis() < deadline) {
+            val body = http.send(request, HttpResponse.BodyHandlers.ofString()).body()
+            if (body.replace(" ", "") == "{\"pending\":0}") return
+            Thread.sleep(20)
+        }
+        error("pg-mock 의 콜백 전송이 ${timeout.toSeconds()}초 안에 끝나지 않았다")
+    }
+
     /** 장애 설정과 장부를 처음 상태로 되돌린다 */
     fun reset() {
+        awaitCallbacksDelivered()
         val response = http.send(
             HttpRequest.newBuilder(URI.create("$baseUrl/pg/admin/faults")).DELETE().build(),
             HttpResponse.BodyHandlers.discarding(),

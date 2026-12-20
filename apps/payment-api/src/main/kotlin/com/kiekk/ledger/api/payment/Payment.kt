@@ -17,6 +17,9 @@ enum class PaymentStatus {
     companion object {
         /** 결과가 정해지지 않은 상태. 여기서만 승인이나 실패로 갈 수 있다 */
         val UNSETTLED = setOf(REQUESTED, UNKNOWN)
+
+        /** PG 의 취소를 적용할 수 있는 상태. 끝난 결제(FAILED, CANCELED)는 바뀌지 않는다 */
+        val CANCELABLE = UNSETTLED + setOf(APPROVED, CANCEL_REQUESTED)
     }
 }
 
@@ -39,6 +42,9 @@ data class Payment(
 sealed interface PaymentOutcome {
     data class Approved(val pgTransactionKey: String) : PaymentOutcome
     data class Failed(val reason: String) : PaymentOutcome
+
+    /** PG 에서 승인됐다가 취소된 것이 확인됐다 */
+    data class Canceled(val pgTransactionKey: String) : PaymentOutcome
     data object Unknown : PaymentOutcome
 }
 

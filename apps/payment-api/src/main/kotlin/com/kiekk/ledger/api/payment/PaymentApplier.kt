@@ -29,6 +29,14 @@ class PaymentApplier(
             failureReason = outcome.reason,
         )
 
+        // 환불 요청(5단계) 없이도 PG 의 취소가 확인되면 따라간다. PG 의 현재 상태가 기준이다.
+        is PaymentOutcome.Canceled -> repository.transition(
+            id = paymentId,
+            from = PaymentStatus.CANCELABLE,
+            to = PaymentStatus.CANCELED,
+            pgTransactionKey = outcome.pgTransactionKey,
+        )
+
         // "모름"은 아직 아무 결과도 적용되지 않은 결제에만 적는다. 이미 확정된 결제를 되돌리지 않는다.
         PaymentOutcome.Unknown -> repository.transition(
             id = paymentId,

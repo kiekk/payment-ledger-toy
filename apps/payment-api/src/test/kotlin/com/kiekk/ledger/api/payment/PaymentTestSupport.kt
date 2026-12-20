@@ -74,6 +74,9 @@ abstract class PaymentTestSupport : IntegrationTestSupport() {
         responseFault: String = "NONE",
         processBeforeFault: Boolean = false,
         responseDelayMs: Long = 0,
+        callbackCopies: Int = 1,
+        callbackDelayMs: Long = 0,
+        callbackDrop: Boolean = false,
     ): Map<String, Any> = mapOf(
         "operation" to operation,
         "onCall" to onCall,
@@ -81,6 +84,7 @@ abstract class PaymentTestSupport : IntegrationTestSupport() {
             "responseFault" to responseFault,
             "processBeforeFault" to processBeforeFault,
             "responseDelayMs" to responseDelayMs,
+            "callback" to mapOf("copies" to callbackCopies, "delayMs" to callbackDelayMs, "drop" to callbackDrop),
         ),
     )
 

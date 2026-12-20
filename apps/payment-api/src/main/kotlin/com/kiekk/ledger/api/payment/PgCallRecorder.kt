@@ -1,5 +1,6 @@
 package com.kiekk.ledger.api.payment
 
+import com.kiekk.ledger.api.callback.CallbackUrl
 import com.kiekk.ledger.api.pg.PgApproveResult
 import com.kiekk.ledger.api.pg.PgClient
 import com.kiekk.ledger.api.pg.PgQueryResult
@@ -10,11 +11,12 @@ import org.springframework.stereotype.Component
 class PgCallRecorder(
     private val pgClient: PgClient,
     private val repository: PaymentRepository,
+    private val callbackUrl: CallbackUrl,
 ) {
 
     fun approve(payment: Payment, caller: AttemptCaller): PgApproveResult {
         val startedAt = System.nanoTime()
-        val result = pgClient.approve(payment.id, payment.orderId, payment.cardAmount)
+        val result = pgClient.approve(payment.id, payment.orderId, payment.cardAmount, callbackUrl.forVendor(payment.pgVendor))
         val label = when (result) {
             is PgApproveResult.Approved -> "APPROVED"
             is PgApproveResult.Declined -> "DECLINED"

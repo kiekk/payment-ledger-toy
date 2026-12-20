@@ -18,7 +18,8 @@ import kotlin.test.assertTrue
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = ["spring.datasource.hikari.maximum-pool-size=2", "ledger.pg.read-timeout=5s"],
+    // 콜백을 받지 않는다. 콜백 저장이 커넥션을 잠깐 쓰면 "쥐고 있는 커넥션 0"을 잴 수 없다.
+    properties = ["spring.datasource.hikari.maximum-pool-size=2", "ledger.pg.read-timeout=5s", "ledger.callback.base-url="],
 )
 class PgCallOutsideTransactionTest : PaymentTestSupport() {
 

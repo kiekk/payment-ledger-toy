@@ -1,5 +1,6 @@
 package com.kiekk.ledger.pgmock.admin
 
+import com.kiekk.ledger.pgmock.callback.CallbackDispatcher
 import com.kiekk.ledger.pgmock.config.PgMockProperties
 import com.kiekk.ledger.pgmock.fault.ChaosConfig
 import com.kiekk.ledger.pgmock.fault.MockState
@@ -39,7 +40,12 @@ class PgAdminController(
     private val state: MockState,
     private val repository: PgTransactionRepository,
     private val properties: PgMockProperties,
+    private val callbackDispatcher: CallbackDispatcher,
 ) {
+
+    /** 보내기로 했지만 아직 끝나지 않은 콜백 전송의 수 */
+    @GetMapping("/callbacks/pending")
+    fun pendingCallbacks(): Map<String, Int> = mapOf("pending" to callbackDispatcher.pendingCount)
 
     /** 각본 등록: 이 결제의 몇 번째 호출에 어떤 장애를 낼지 */
     @PutMapping("/scenarios/{merchantPaymentId}")

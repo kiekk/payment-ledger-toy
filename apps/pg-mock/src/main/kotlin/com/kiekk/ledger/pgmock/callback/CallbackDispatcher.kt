@@ -12,6 +12,7 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class CallbackEventType { APPROVED, DECLINED, CANCELED }
 
@@ -38,6 +39,10 @@ class CallbackDispatcher(
     private val log = LoggerFactory.getLogger(javaClass)
     private val scheduler = Executors.newScheduledThreadPool(4)
     private val restClient = RestClient.create()
+    private val pending = AtomicInteger()
+
+    /** 보내기로 했지만 아직 끝나지 않은 전송의 수. 테스트가 "콜백이 다 나갔는지" 기다리는 데 쓴다 */
+    val pendingCount: Int get() = pending.get()
 
     fun schedule(transaction: PgTransaction, eventType: CallbackEventType, plan: CallbackPlan) {
         val callbackUrl = transaction.callbackUrl ?: return
@@ -60,7 +65,18 @@ class CallbackDispatcher(
         repeat(plan.copies) { index ->
             // 중복 전송은 조금씩 간격을 둔다.
             val delayMs = plan.delayMs + index * 50L
-            scheduler.schedule({ send(callbackUrl, transaction.id, event, copyNo = index + 1) }, delayMs, TimeUnit.MILLISECONDS)
+            pending.incrementAndGet()
+            scheduler.schedule(
+                {
+                    try {
+                        send(callbackUrl, transaction.id, event, copyNo = index + 1)
+                    } finally {
+                        pending.decrementAndGet()
+                    }
+                },
+                delayMs,
+                TimeUnit.MILLISECONDS,
+            )
         }
     }
 

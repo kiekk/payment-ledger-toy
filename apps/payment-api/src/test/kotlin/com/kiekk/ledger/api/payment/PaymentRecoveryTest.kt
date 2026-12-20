@@ -134,6 +134,19 @@ class PaymentRecoveryTest : PaymentTestSupport() {
         assertEquals(attemptsBefore, attempts().size)
     }
 
+    @Test
+    fun `PG 에서 승인됐다가 취소된 결제는 CANCELED 로 확정한다`() {
+        pgScenario(1, step(responseFault = "TIMEOUT", processBeforeFault = true))
+        val paymentId = pay().paymentId
+        val transactionKey = ((pgLedger()["transactions"] as List<*>).single() as Map<*, *>)["transactionKey"]
+        pg.post().uri("/pg/v1/payments/{key}/cancel", transactionKey).retrieve().toBodilessEntity()
+
+        assertEquals(1, recovery.recoverOnce())
+
+        assertEquals(PaymentStatus.CANCELED, statusOf(paymentId))
+        assertInvariantsHold()
+    }
+
     /** R-5 */
     @Test
     fun `복구를 동시에 여러 번 돌려도 결과가 같다`() {

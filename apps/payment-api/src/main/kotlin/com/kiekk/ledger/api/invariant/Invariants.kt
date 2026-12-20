@@ -1,6 +1,6 @@
 package com.kiekk.ledger.api.invariant
 
-/** docs/design/01-requirements.md 6장의 불변식. 단계가 진행되면 V6 이후를 추가한다. */
+/** docs/design/01-requirements.md 6장의 불변식. 단계가 진행되면 V6, V8, V9 를 추가한다. */
 object Invariants {
 
     val V1 = Invariant(
@@ -64,6 +64,20 @@ object Invariants {
         """.trimIndent(),
     )
 
+    val V7 = Invariant(
+        id = "V7",
+        description = "결과가 정해지지 않은 결제가 10분 넘게 남아 있지 않다",
+        violationSql = """
+            SELECT 'payment:' || p.id AS subject,
+                   'status=' || p.status || ' minutes=' ||
+                   floor(EXTRACT(EPOCH FROM (now() - p.status_changed_at)) / 60)::bigint AS detail
+            FROM payment p
+            WHERE p.status IN ('REQUESTED', 'UNKNOWN', 'CANCEL_REQUESTED')
+              AND p.status_changed_at < now() - interval '10 minutes'
+            ORDER BY p.id
+        """.trimIndent(),
+    )
+
     /** DB 만 보고 검사할 수 있는 불변식. V4 는 PG 의 장부가 필요해서 InvariantChecker 가 따로 검사한다 */
-    val all: List<Invariant> = listOf(V1, V2, V3, V5)
+    val all: List<Invariant> = listOf(V1, V2, V3, V5, V7)
 }

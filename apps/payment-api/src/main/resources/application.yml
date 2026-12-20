@@ -35,3 +35,16 @@ ledger:
     # PG 에 기록이 없는 결제를 실패로 확정하는 기한. PG 의 최대 처리 시간보다 길어야 한다.
     give-up-after: 60s
     batch-size: 100
+  callback:
+    # PG 가 콜백을 보낼 이 서버의 주소. 비우면 콜백을 받지 않는다.
+    base-url: http://localhost:${server.port}
+    worker:
+      enabled: true
+      # 수신 직후의 신호를 놓친 행, 다시 시도할 행, 리스가 지난 행을 이 주기로 집는다.
+      poll-interval: 5s
+      # 선점이 유효한 시간. 처리 한 번(PG 조회 타임아웃 포함)보다 충분히 길어야 한다.
+      lease: 5m
+      max-attempts: 5
+      # 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다.
+      backoff-base: 2s
+      batch-size: 20

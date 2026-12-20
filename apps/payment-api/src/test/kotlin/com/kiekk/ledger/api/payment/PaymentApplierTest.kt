@@ -72,9 +72,22 @@ class PaymentApplierTest : IntegrationTestSupport() {
         assertFalse(applier.apply(id, PaymentOutcome.Approved("A-tx-1")))
         assertFalse(applier.apply(id, PaymentOutcome.Failed("X")))
         assertFalse(applier.apply(id, PaymentOutcome.Unknown))
+        assertFalse(applier.apply(id, PaymentOutcome.Canceled("A-tx-1")))
 
         assertEquals(end, find(id).status)
         assertEquals(null, find(id).pgTransactionKey)
+    }
+
+    @ParameterizedTest
+    @EnumSource(PaymentStatus::class, names = ["REQUESTED", "UNKNOWN", "APPROVED", "CANCEL_REQUESTED"])
+    fun `끝나지 않은 결제에 PG 의 취소를 적용하면 CANCELED 가 된다`(from: PaymentStatus) {
+        val id = payment(from)
+
+        assertTrue(applier.apply(id, PaymentOutcome.Canceled("A-tx-1")))
+        assertFalse(applier.apply(id, PaymentOutcome.Canceled("A-tx-1")))
+
+        assertEquals(PaymentStatus.CANCELED, find(id).status)
+        assertEquals("A-tx-1", find(id).pgTransactionKey)
     }
 
     @Test

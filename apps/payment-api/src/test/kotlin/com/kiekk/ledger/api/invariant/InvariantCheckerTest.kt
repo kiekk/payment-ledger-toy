@@ -28,7 +28,7 @@ class InvariantCheckerTest : IntegrationTestSupport() {
         val report = checker.checkAll()
 
         assertTrue(report.passed)
-        assertEquals(listOf("V1", "V2", "V3", "V4", "V5"), report.results.map { it.id })
+        assertEquals(listOf("V1", "V2", "V3", "V4", "V5", "V7"), report.results.map { it.id })
     }
 
     @Test

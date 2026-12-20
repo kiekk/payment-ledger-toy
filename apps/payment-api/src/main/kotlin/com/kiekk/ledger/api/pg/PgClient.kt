@@ -25,8 +25,11 @@ sealed interface PgQueryResult {
 interface PgClient {
     val vendor: String
 
-    /** [paymentId] 를 PG 의 멱등 키로 보낸다. 같은 결제를 다시 보내도 PG 가 두 번 승인하지 않는다 */
-    fun approve(paymentId: Long, orderId: String, amount: Long): PgApproveResult
+    /**
+     * [paymentId] 를 PG 의 멱등 키로 보낸다. 같은 결제를 다시 보내도 PG 가 두 번 승인하지 않는다.
+     * [callbackUrl] 을 주면 PG 가 처리 결과를 그 주소로도 따로 알려 준다.
+     */
+    fun approve(paymentId: Long, orderId: String, amount: Long, callbackUrl: String? = null): PgApproveResult
 
     fun query(paymentId: Long): PgQueryResult
 }

@@ -11,7 +11,7 @@ import org.springframework.web.client.RestClient
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** 완료 기준 11: V3, V4, V5 가 깨진 데이터에서 위반을 찾는다 */
+/** V3, V4, V5, V7 이 깨진 데이터에서 위반을 찾는다 */
 @SpringBootTest
 class PaymentInvariantTest : IntegrationTestSupport() {
 
@@ -72,6 +72,22 @@ class PaymentInvariantTest : IntegrationTestSupport() {
 
             assertEquals(listOf("member:1 key:key-1"), result.violations.map { it.subject })
         }
+    }
+
+    @Test
+    fun `결과가 정해지지 않은 채 10분 넘게 남은 결제를 V7 이 위반으로 돌려준다`() {
+        insertPayment("order-1", "key-1", "UNKNOWN")
+        insertPayment("order-2", "key-2", "REQUESTED")
+        insertPayment("order-3", "key-3", "CANCEL_REQUESTED")
+        insertPayment("order-4", "key-4", "UNKNOWN")
+        insertPayment("order-5", "key-5", "APPROVED")
+        jdbc.sql("UPDATE payment SET status_changed_at = now() - interval '11 minutes' WHERE id IN (1, 2, 3, 5)").update()
+        jdbc.sql("UPDATE payment SET status_changed_at = now() - interval '9 minutes' WHERE id = 4").update()
+
+        val result = checker.check(Invariants.V7)
+
+        assertEquals(listOf("payment:1", "payment:2", "payment:3"), result.violations.map { it.subject })
+        assertEquals("status=UNKNOWN minutes=11", result.violations.first().detail)
     }
 
     @Test

@@ -24,8 +24,9 @@ abstract class IntegrationTestSupport {
 
     @BeforeEach
     fun cleanAll() {
-        DatabaseCleaner.truncateAll(jdbc)
+        // pg-mock 을 먼저 되돌린다. 앞 테스트의 콜백이 다 들어온 뒤에 결제 서버의 DB 를 비우기 위해서다.
         pgMock.reset()
+        DatabaseCleaner.truncateAll(jdbc)
     }
 
     companion object {

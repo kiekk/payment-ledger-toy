@@ -30,7 +30,7 @@ class HttpPgClient(
         )
         .build()
 
-    override fun approve(paymentId: Long, orderId: String, amount: Long): PgApproveResult =
+    override fun approve(paymentId: Long, orderId: String, amount: Long, callbackUrl: String?): PgApproveResult =
         try {
             val body = restClient.post().uri("/pg/v1/payments")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -40,6 +40,7 @@ class HttpPgClient(
                         "merchantPaymentId" to paymentId.toString(),
                         "merchantOrderId" to orderId,
                         "amount" to amount,
+                        "callbackUrl" to callbackUrl,
                     ),
                 )
                 .retrieve()
