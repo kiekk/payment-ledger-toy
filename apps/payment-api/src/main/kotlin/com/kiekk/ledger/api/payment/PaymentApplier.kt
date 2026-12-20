@@ -63,7 +63,7 @@ class PaymentApplier(
     private fun cancelIfApprovedTooLate(paymentId: Long) {
         val payment = repository.findById(paymentId) ?: return
         if (payment.status != PaymentStatus.FAILED || payment.cardAmount == 0L) return
-        if (sideEffects.insertIfAbsent(SideEffectType.PG_CANCEL, paymentId)) {
+        if (sideEffects.insertOrRearm(SideEffectType.PG_CANCEL, paymentId)) {
             log.error("실패로 확정한 결제에 PG 승인이 확인됐다. PG 취소를 기록한다 paymentId={}", paymentId)
         }
     }

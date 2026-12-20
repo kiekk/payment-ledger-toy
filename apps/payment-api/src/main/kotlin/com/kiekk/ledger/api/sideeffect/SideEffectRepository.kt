@@ -36,6 +36,20 @@ class SideEffectRepository(
             """.trimIndent(),
         ).param("type", type.name).param("paymentId", paymentId).update() == 1
 
+    /**
+     * 부수효과를 기록하되, 이미 포기한 기록(FAILED, DEAD)이 있으면 처음부터 다시 실행하게 한다.
+     * "취소할 승인이 없다"고 끝낸 뒤에 PG 의 승인이 확인된 경우에 쓴다. 진행 중이거나 끝난 기록은 건드리지 않는다.
+     */
+    fun insertOrRearm(type: SideEffectType, paymentId: Long): Boolean =
+        jdbc.sql(
+            """
+            INSERT INTO side_effect (effect_type, payment_id) VALUES (:type, :paymentId)
+            ON CONFLICT (effect_type, payment_id) DO UPDATE
+            SET status = 'PENDING', attempt = 0, next_attempt_at = NULL, last_error = NULL, processed_at = NULL
+            WHERE side_effect.status IN ('FAILED', 'DEAD')
+            """.trimIndent(),
+        ).param("type", type.name).param("paymentId", paymentId).update() == 1
+
     fun claim(claimedBy: String, lease: Duration, batchSize: Int): List<ClaimedSideEffect> =
         queue.claim(claimedBy, lease, batchSize, MAPPER)
 
