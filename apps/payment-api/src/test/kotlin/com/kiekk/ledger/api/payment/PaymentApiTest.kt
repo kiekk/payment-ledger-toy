@@ -195,10 +195,10 @@ class PaymentApiTest : PaymentTestSupport() {
     }
 
     @Test
-    fun `카드 금액이 0 이하이거나 포인트 금액이 있으면 400 이고 결제를 만들지 않는다`() {
+    fun `금액이 음수이거나 합이 0 이면 400 이고 결제를 만들지 않는다`() {
         assertEquals(HttpStatus.BAD_REQUEST, pay(cardAmount = 0).status)
         assertEquals(HttpStatus.BAD_REQUEST, pay(cardAmount = -1).status)
-        assertEquals(HttpStatus.BAD_REQUEST, pay(cardAmount = 7_000, pointAmount = 3_000).status)
+        assertEquals(HttpStatus.BAD_REQUEST, pay(cardAmount = 7_000, pointAmount = -1).status)
 
         assertEquals(0L, jdbc.sql("SELECT count(*) FROM payment").query(Long::class.java).single())
         assertEquals(0, pgTransactionCount())

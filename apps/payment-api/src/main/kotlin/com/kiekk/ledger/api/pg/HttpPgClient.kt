@@ -78,6 +78,19 @@ class HttpPgClient(
             PgQueryResult.Unknown(e.javaClass.simpleName)
         }
 
+    override fun cancel(transactionKey: String): PgCancelResult =
+        try {
+            restClient.post().uri("/pg/v1/payments/{key}/cancel", transactionKey).retrieve().toBodilessEntity()
+            PgCancelResult.Canceled
+        } catch (e: HttpClientErrorException) {
+            val code = runCatching { e.getResponseBodyAs(JsonNode::class.java)?.get("code")?.asString() }.getOrNull()
+            // 이미 취소된 거래를 다시 취소하면 409 다. 원하는 상태가 이미 됐으므로 성공이다.
+            if (code == "ALREADY_CANCELED") PgCancelResult.Canceled
+            else PgCancelResult.Rejected("PG_CANCEL_REJECTED_${code ?: e.statusCode.value()}")
+        } catch (e: RestClientException) {
+            PgCancelResult.Unknown(e.javaClass.simpleName)
+        }
+
     /** 벤더가 실제로 승인하고 취소하지 않은 금액의 합. 불변식 V4 검사에만 쓴다 (시험용 API) */
     fun approvedAmountInLedger(): Long =
         restClient.get().uri("/pg/admin/ledger").retrieve().body(JsonNode::class.java)!!["approvedAmount"].asLong()

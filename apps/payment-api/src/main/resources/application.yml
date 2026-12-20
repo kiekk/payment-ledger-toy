@@ -48,3 +48,13 @@ ledger:
       # 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다.
       backoff-base: 2s
       batch-size: 20
+  side-effect:
+    # 커밋 뒤에 실행할 PG 취소(환불, 늦은 승인의 취소)를 집는 워커.
+    worker:
+      enabled: true
+      poll-interval: 2s
+      lease: 5m
+      # 한도를 넘으면 DEAD 로 두고 결제는 CANCEL_REQUESTED 로 남긴다. 시스템이 임의로 되돌리지 않는다.
+      max-attempts: 8
+      backoff-base: 2s
+      batch-size: 20

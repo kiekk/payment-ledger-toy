@@ -2,6 +2,9 @@ package com.kiekk.ledger.api.payment
 
 import com.kiekk.ledger.api.IntegrationTestSupport
 import com.kiekk.ledger.api.invariant.InvariantChecker
+import com.kiekk.ledger.api.sideeffect.SideEffectWorker
+import com.kiekk.ledger.api.wallet.Wallet
+import com.kiekk.ledger.api.wallet.WalletService
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatusCode
@@ -29,6 +32,12 @@ abstract class PaymentTestSupport : IntegrationTestSupport() {
     @Autowired
     lateinit var checker: InvariantChecker
 
+    @Autowired
+    lateinit var walletService: WalletService
+
+    @Autowired
+    lateinit var sideEffectWorker: SideEffectWorker
+
     private val api: RestClient by lazy { RestClient.create("http://localhost:$port") }
     val pg: RestClient by lazy { RestClient.create(pgMock.baseUrl) }
 
@@ -51,6 +60,37 @@ abstract class PaymentTestSupport : IntegrationTestSupport() {
                 },
             )
             .exchange { _, response -> ApiResult(response.statusCode, response.bodyTo(Map::class.java)) }
+
+    fun cancel(paymentId: Long, memberId: Long = 1): ApiResult =
+        api.post().uri("/api/v1/payments/{id}/cancel", paymentId)
+            .header("X-Member-Id", memberId.toString())
+            .exchange { _, response -> ApiResult(response.statusCode, response.bodyTo(Map::class.java)) }
+
+    fun charge(amount: Long, memberId: Long = 1): Wallet = walletService.charge(memberId, amount, "charge-$memberId-$amount")
+
+    /** (잔액, 보류 금액) */
+    fun wallet(memberId: Long = 1): Pair<Long, Long> = walletService.findByMemberId(memberId)!!.let { it.balance to it.held }
+
+    /** 결제에 딸린 원장 줄의 종류. 기록된 순서다 */
+    fun ledgerOf(paymentId: Long): List<String> =
+        jdbc.sql("SELECT entry_type FROM wallet_ledger WHERE ref_type = 'PAYMENT' AND ref_id = :id ORDER BY id")
+            .param("id", paymentId.toString()).query(String::class.java).list().filterNotNull()
+
+    fun sideEffects(): List<Map<String, Any?>> = jdbc.sql("SELECT * FROM side_effect ORDER BY id").query().listOfRows()
+
+    /** 다시 시도할 시각을 기다리지 않고 지금으로 당긴다 */
+    fun makeDue(table: String = "pg_callback_inbox") {
+        jdbc.sql("UPDATE $table SET next_attempt_at = now() - interval '1 second' WHERE status = 'RETRY'").update()
+    }
+
+    fun expireLeases(table: String = "pg_callback_inbox") {
+        jdbc.sql("UPDATE $table SET locked_until = now() - interval '1 second' WHERE status = 'PROCESSING'").update()
+    }
+
+    /** 결제 서버를 거치지 않고 PG 의 거래를 취소한다. PG 는 취소 콜백을 보낸다 */
+    fun cancelAtPg(transactionKey: String) {
+        pg.post().uri("/pg/v1/payments/{key}/cancel", transactionKey).retrieve().toBodilessEntity()
+    }
 
     fun getPayment(paymentId: Long, memberId: Long = 1): ApiResult =
         api.get().uri("/api/v1/payments/{id}", paymentId)

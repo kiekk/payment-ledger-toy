@@ -58,6 +58,16 @@ class WalletRepository(
         ).param("amount", amount).param("id", walletId).update()
     }
 
+    /** 잔액과 보류 금액을 함께 바꾼다. 어느 한쪽이라도 음수가 되면 바꾸지 않고 false 를 돌려준다 */
+    fun applyDelta(walletId: Long, balanceDelta: Long, heldDelta: Long): Boolean =
+        jdbc.sql(
+            """
+            UPDATE wallet
+            SET balance = balance + :balanceDelta, held = held + :heldDelta, version = version + 1, updated_at = now()
+            WHERE id = :id AND balance + :balanceDelta >= 0 AND held + :heldDelta >= 0
+            """.trimIndent(),
+        ).param("balanceDelta", balanceDelta).param("heldDelta", heldDelta).param("id", walletId).update() == 1
+
     companion object {
         val MAPPER = RowMapper { rs, _ ->
             Wallet(

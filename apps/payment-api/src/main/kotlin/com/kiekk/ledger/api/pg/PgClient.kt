@@ -22,6 +22,15 @@ sealed interface PgQueryResult {
     data class Unknown(val cause: String) : PgQueryResult
 }
 
+sealed interface PgCancelResult {
+    /** 이번 호출로 취소됐거나 이미 취소돼 있었다 */
+    data object Canceled : PgCancelResult
+
+    /** PG 가 받아 보고 거부했다 (없는 거래, 승인 상태가 아닌 거래) */
+    data class Rejected(val reason: String) : PgCancelResult
+    data class Unknown(val cause: String) : PgCancelResult
+}
+
 interface PgClient {
     val vendor: String
 
@@ -32,4 +41,6 @@ interface PgClient {
     fun approve(paymentId: Long, orderId: String, amount: Long, callbackUrl: String? = null): PgApproveResult
 
     fun query(paymentId: Long): PgQueryResult
+
+    fun cancel(transactionKey: String): PgCancelResult
 }

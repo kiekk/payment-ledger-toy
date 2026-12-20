@@ -28,7 +28,7 @@ class PaymentApiHttpTest : IntegrationTestSupport() {
 
         assertEquals(true, body["passed"])
         val results = body["results"] as List<*>
-        assertEquals(listOf("V1", "V2", "V3", "V4", "V5", "V7"), results.map { (it as Map<*, *>)["id"] })
+        assertEquals(listOf("V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8"), results.map { (it as Map<*, *>)["id"] })
     }
 
     @Test

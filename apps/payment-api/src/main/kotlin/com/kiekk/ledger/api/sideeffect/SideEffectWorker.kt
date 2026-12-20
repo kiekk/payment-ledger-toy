@@ -1,0 +1,108 @@
+package com.kiekk.ledger.api.sideeffect
+
+import com.kiekk.ledger.api.payment.AttemptCaller
+import com.kiekk.ledger.api.payment.PaymentApplier
+import com.kiekk.ledger.api.payment.PaymentOutcome
+import com.kiekk.ledger.api.payment.PaymentRepository
+import com.kiekk.ledger.api.payment.PgCallRecorder
+import com.kiekk.ledger.api.pg.PgCancelResult
+import com.kiekk.ledger.api.pg.PgQueryResult
+import com.kiekk.ledger.api.queue.QueueStatus
+import org.slf4j.LoggerFactory
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.boot.context.properties.ConfigurationProperties
+import org.springframework.context.annotation.Configuration
+import org.springframework.scheduling.annotation.EnableScheduling
+import org.springframework.scheduling.annotation.Scheduled
+import org.springframework.stereotype.Component
+import org.springframework.transaction.support.TransactionTemplate
+import java.lang.management.ManagementFactory
+import java.time.Duration
+
+@ConfigurationProperties("ledger.side-effect.worker")
+data class SideEffectWorkerProperties(
+    val enabled: Boolean = true,
+    val pollInterval: Duration = Duration.ofSeconds(2),
+    val lease: Duration = Duration.ofMinutes(5),
+    /** 이만큼 시도하고도 PG 취소가 안 되면 DEAD 로 둔다. 결제는 CANCEL_REQUESTED 로 남는다 */
+    val maxAttempts: Int = 8,
+    val backoffBase: Duration = Duration.ofSeconds(2),
+    val batchSize: Int = 20,
+)
+
+/**
+ * 기록해 둔 PG 취소를 실행한다. 두 경우에 쓰인다.
+ * - 환불: 결제가 CANCEL_REQUESTED 다. PG 취소가 확정되면 CANCELED 로 바꾸고 포인트를 돌려준다.
+ * - 늦은 승인: 결제를 실패로 확정한 뒤 PG 의 승인이 확인됐다. PG 쪽 승인만 취소하고 결제는 FAILED 그대로다.
+ *
+ * 취소를 부르기 전에 항상 조회한다. 지난 시도의 취소가 "처리됐는데 응답만 못 받은" 경우일 수 있기 때문이다.
+ */
+@Component
+class SideEffectWorker(
+    private val sideEffects: SideEffectRepository,
+    private val payments: PaymentRepository,
+    private val pgCalls: PgCallRecorder,
+    private val applier: PaymentApplier,
+    private val transaction: TransactionTemplate,
+    private val properties: SideEffectWorkerProperties,
+) {
+    private val log = LoggerFactory.getLogger(javaClass)
+    private val instanceId = ManagementFactory.getRuntimeMXBean().name.take(64)
+
+    /** 선점할 수 있는 만큼 선점해서 실행한다. 완료(DONE)한 수를 돌려준다 */
+    fun processOnce(): Int = claim().count { effect ->
+        runCatching { process(effect) }
+            .onFailure { log.warn("부수효과 실행 실패 id={} : {}", effect.id, it.toString()) }
+            .getOrDefault(false)
+    }
+
+    fun claim(): List<ClaimedSideEffect> = sideEffects.claim(instanceId, properties.lease, properties.batchSize)
+
+    fun process(effect: ClaimedSideEffect): Boolean {
+        val payment = payments.findById(effect.paymentId) ?: return fail(effect, "PAYMENT_NOT_FOUND")
+
+        // 트랜잭션 밖에서 PG 를 부른다.
+        val canceledKey = when (val state = pgCalls.query(payment, AttemptCaller.SIDE_EFFECT)) {
+            is PgQueryResult.Canceled -> state.transactionKey
+            is PgQueryResult.Approved -> when (val result = pgCalls.cancel(payment, state.transactionKey, AttemptCaller.SIDE_EFFECT)) {
+                PgCancelResult.Canceled -> state.transactionKey
+                is PgCancelResult.Rejected -> return fail(effect, result.reason)
+                // 취소의 타임아웃도 "모름"이다. 다음 시도에서 조회부터 다시 한다.
+                is PgCancelResult.Unknown -> return retryOrGiveUp(effect, result.cause)
+            }
+            // 취소할 승인이 PG 에 없다.
+            is PgQueryResult.Declined, PgQueryResult.NotFound -> return fail(effect, "PG_NOT_APPROVED")
+            is PgQueryResult.Unknown -> return retryOrGiveUp(effect, state.cause)
+        }
+
+        // PG 취소가 확정된 뒤에만 결제를 바꾸고 포인트를 돌려준다. 완료 표시와 한 트랜잭션이다.
+        val done = transaction.execute { status ->
+            applier.apply(payment.id, PaymentOutcome.Canceled(canceledKey))
+            sideEffects.queue.finish(effect, QueueStatus.DONE).also { if (!it) status.setRollbackOnly() }
+        }
+        if (!done) log.warn("선점 토큰 불일치로 롤백 sideEffectId={}", effect.id)
+        return done
+    }
+
+    private fun fail(effect: ClaimedSideEffect, reason: String): Boolean {
+        sideEffects.queue.fail(effect, reason)
+        return false
+    }
+
+    private fun retryOrGiveUp(effect: ClaimedSideEffect, cause: String): Boolean {
+        sideEffects.queue.retryOrGiveUp(effect, cause, properties.maxAttempts, properties.backoffBase)
+        return false
+    }
+}
+
+@Configuration(proxyBeanMethods = false)
+@EnableScheduling
+@ConditionalOnProperty("ledger.side-effect.worker.enabled", havingValue = "true", matchIfMissing = true)
+class SideEffectPollingScheduler(
+    private val worker: SideEffectWorker,
+) {
+    @Scheduled(fixedDelayString = "\${ledger.side-effect.worker.poll-interval:2s}")
+    fun run() {
+        worker.processOnce()
+    }
+}

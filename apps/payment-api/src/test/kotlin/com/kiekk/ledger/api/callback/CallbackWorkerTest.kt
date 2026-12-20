@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.SpringBootTest
 import java.sql.Timestamp
 import java.time.Duration
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -152,7 +151,7 @@ class CallbackWorkerTest : CallbackTestSupport() {
     fun `여러 워커가 동시에 선점해도 한 행은 한 워커만 갖는다`() {
         repeat(40) { postCallback(callbackBody(eventId = "event-$it")) }
 
-        val claims = runConcurrently(8) { inbox.claim(UUID.randomUUID(), "worker-$it", Duration.ofMinutes(5), 10) }
+        val claims = runConcurrently(8) { inbox.claim("worker-$it", Duration.ofMinutes(5), 10) }
             .map { it.getOrThrow() }
 
         val ids = claims.flatten().map { it.id }

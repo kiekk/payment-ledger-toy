@@ -18,8 +18,8 @@ enum class PaymentStatus {
         /** 결과가 정해지지 않은 상태. 여기서만 승인이나 실패로 갈 수 있다 */
         val UNSETTLED = setOf(REQUESTED, UNKNOWN)
 
-        /** PG 의 취소를 적용할 수 있는 상태. 끝난 결제(FAILED, CANCELED)는 바뀌지 않는다 */
-        val CANCELABLE = UNSETTLED + setOf(APPROVED, CANCEL_REQUESTED)
+        /** 승인된 적이 있고 아직 취소되지 않은 상태. 포인트가 확정(사용)돼 있다 */
+        val CAPTURED = setOf(APPROVED, CANCEL_REQUESTED)
     }
 }
 
@@ -40,11 +40,12 @@ data class Payment(
 
 /** PG 에서 알아낸 결과. 응답, 복구(조회), 나중의 콜백과 대사가 모두 이 타입으로 적용 함수를 부른다 */
 sealed interface PaymentOutcome {
-    data class Approved(val pgTransactionKey: String) : PaymentOutcome
+    /** [pgTransactionKey] 는 카드 금액이 0 이라 PG 를 부르지 않은 결제에서만 null 이다 */
+    data class Approved(val pgTransactionKey: String?) : PaymentOutcome
     data class Failed(val reason: String) : PaymentOutcome
 
     /** PG 에서 승인됐다가 취소된 것이 확인됐다 */
-    data class Canceled(val pgTransactionKey: String) : PaymentOutcome
+    data class Canceled(val pgTransactionKey: String?) : PaymentOutcome
     data object Unknown : PaymentOutcome
 }
 

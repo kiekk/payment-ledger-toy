@@ -2,6 +2,7 @@ package com.kiekk.ledger.api.payment
 
 import com.kiekk.ledger.api.callback.CallbackUrl
 import com.kiekk.ledger.api.pg.PgApproveResult
+import com.kiekk.ledger.api.pg.PgCancelResult
 import com.kiekk.ledger.api.pg.PgClient
 import com.kiekk.ledger.api.pg.PgQueryResult
 import org.springframework.stereotype.Component
@@ -37,6 +38,18 @@ class PgCallRecorder(
             is PgQueryResult.Unknown -> "UNKNOWN"
         }
         record(payment, AttemptOperation.QUERY, caller, label, startedAt)
+        return result
+    }
+
+    fun cancel(payment: Payment, transactionKey: String, caller: AttemptCaller): PgCancelResult {
+        val startedAt = System.nanoTime()
+        val result = pgClient.cancel(transactionKey)
+        val label = when (result) {
+            PgCancelResult.Canceled -> "CANCELED"
+            is PgCancelResult.Rejected -> "DECLINED"
+            is PgCancelResult.Unknown -> "UNKNOWN"
+        }
+        record(payment, AttemptOperation.CANCEL, caller, label, startedAt)
         return result
     }
 

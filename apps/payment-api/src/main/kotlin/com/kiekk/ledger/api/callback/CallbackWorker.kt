@@ -6,6 +6,7 @@ import com.kiekk.ledger.api.payment.PaymentOutcome
 import com.kiekk.ledger.api.payment.PaymentRepository
 import com.kiekk.ledger.api.payment.PgCallRecorder
 import com.kiekk.ledger.api.pg.PgQueryResult
+import com.kiekk.ledger.api.queue.QueueStatus
 import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -18,7 +19,6 @@ import org.springframework.transaction.support.TransactionTemplate
 import tools.jackson.databind.json.JsonMapper
 import java.lang.management.ManagementFactory
 import java.time.Duration
-import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -76,7 +76,7 @@ class CallbackWorker(
     }
 
     fun claim(): List<ClaimedCallback> =
-        inbox.claim(UUID.randomUUID(), instanceId, properties.lease, properties.batchSize)
+        inbox.claim(instanceId, properties.lease, properties.batchSize)
 
     /** 선점한 콜백 하나를 처리한다. 완료(DONE)했으면 true 다 */
     fun process(callback: ClaimedCallback): Boolean {
@@ -100,7 +100,7 @@ class CallbackWorker(
         // 결제 적용과 완료 표시가 한 트랜잭션이다. 완료 표시가 거부되면(내 선점이 아니면) 적용도 되돌린다.
         val done = transaction.execute { status ->
             applier.apply(payment.id, outcome)
-            inbox.finish(callback, InboxStatus.DONE).also { if (!it) status.setRollbackOnly() }
+            inbox.queue.finish(callback, QueueStatus.DONE).also { if (!it) status.setRollbackOnly() }
         }
         if (!done) log.warn("선점 토큰 불일치로 롤백 inboxId={} (리스가 지나 다른 워커가 가져갔다)", callback.id)
         return done
@@ -108,20 +108,13 @@ class CallbackWorker(
 
     /** 영구 실패: 다시 해도 결과가 같다 */
     private fun fail(callback: ClaimedCallback, reason: String): Boolean {
-        log.warn("콜백을 처리할 수 없다 inboxId={} eventId={} : {}", callback.id, callback.pgEventId, reason)
-        inbox.finish(callback, InboxStatus.FAILED, lastError = reason)
+        inbox.queue.fail(callback, reason)
         return false
     }
 
-    /** 일시 실패: 간격을 늘려 가며 다시 시도하고, 한도를 넘으면 DEAD 로 둔다 */
+    /** 일시 실패 */
     private fun retryOrGiveUp(callback: ClaimedCallback, cause: String): Boolean {
-        if (callback.attempt >= properties.maxAttempts) {
-            log.error("콜백 처리를 포기한다 inboxId={} eventId={} attempt={} : {}", callback.id, callback.pgEventId, callback.attempt, cause)
-            inbox.finish(callback, InboxStatus.DEAD, lastError = cause)
-        } else {
-            val retryAfter = properties.backoffBase.multipliedBy(1L shl (callback.attempt - 1))
-            inbox.finish(callback, InboxStatus.RETRY, lastError = cause, retryAfter = retryAfter)
-        }
+        inbox.queue.retryOrGiveUp(callback, cause, properties.maxAttempts, properties.backoffBase)
         return false
     }
 

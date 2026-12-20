@@ -1,0 +1,117 @@
+package com.kiekk.ledger.api.queue
+
+import org.slf4j.LoggerFactory
+import org.springframework.jdbc.core.RowMapper
+import org.springframework.jdbc.core.simple.JdbcClient
+import java.sql.ResultSet
+import java.time.Duration
+import java.util.UUID
+
+enum class QueueStatus { PENDING, PROCESSING, RETRY, DONE, FAILED, DEAD }
+
+/** 선점한 행. [claimToken] 은 이번 선점에만 유효하다 */
+interface Claimed {
+    val id: Long
+    val claimToken: UUID
+    val attempt: Int
+}
+
+data class Claim(override val id: Long, override val claimToken: UUID, override val attempt: Int) : Claimed {
+    companion object {
+        fun of(rs: ResultSet) = Claim(rs.getLong("id"), rs.getObject("claim_token", UUID::class.java), rs.getInt("attempt"))
+    }
+}
+
+/**
+ * DB 테이블을 처리 대기열로 쓰는 규칙. 콜백 수신함과 부수효과가 같이 쓴다.
+ * 테이블은 status, claim_token, claimed_by, claimed_at, locked_until, next_attempt_at, attempt,
+ * last_error, processed_at 컬럼을 가져야 한다.
+ */
+class ClaimableQueue(
+    private val jdbc: JdbcClient,
+    private val table: String,
+    /** 오래된 것부터 집기 위한 정렬 컬럼 */
+    private val orderColumn: String,
+) {
+    private val log = LoggerFactory.getLogger(javaClass)
+
+    /**
+     * 처리할 행을 한 문장으로 선점한다. 후보는 대기 중인 행, 다시 시도할 때가 된 행, 리스가 지난 행이다.
+     * SKIP LOCKED 라서 다른 워커가 고르는 중인 행은 건너뛴다. 기다리지 않고, 같은 행을 둘이 갖지도 않는다.
+     * 이 문장이 끝나면 DB 잠금은 풀린다. 처리하는 동안의 배타는 잠금이 아니라 리스와 선점 토큰이 맡는다.
+     */
+    fun <T : Claimed> claim(claimedBy: String, lease: Duration, batchSize: Int, mapper: RowMapper<T>): List<T> =
+        jdbc.sql(
+            """
+            UPDATE $table q
+            SET status       = 'PROCESSING',
+                claim_token  = :claimToken,
+                claimed_by   = :claimedBy,
+                claimed_at   = now(),
+                locked_until = now() + (:leaseMs * interval '1 millisecond'),
+                attempt      = q.attempt + 1
+            WHERE q.id IN (
+                SELECT id
+                FROM $table
+                WHERE (status IN ('PENDING', 'RETRY') AND (next_attempt_at IS NULL OR next_attempt_at <= now()))
+                   OR (status = 'PROCESSING' AND locked_until < now())
+                ORDER BY $orderColumn
+                LIMIT :batchSize
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING q.*
+            """.trimIndent(),
+        )
+            .param("claimToken", UUID.randomUUID())
+            .param("claimedBy", claimedBy)
+            .param("leaseMs", lease.toMillis())
+            .param("batchSize", batchSize)
+            .query(mapper)
+            .list()
+            .sortedBy { it.id }
+
+    /**
+     * 선점을 끝낸다. 아직 내 선점일 때(선점 토큰이 일치할 때)만 성공한다.
+     * 리스가 지나 다른 워커가 다시 선점했으면 토큰이 바뀌어 있어서 false 다.
+     */
+    fun finish(
+        claimed: Claimed,
+        status: QueueStatus,
+        lastError: String? = null,
+        retryAfter: Duration? = null,
+    ): Boolean =
+        jdbc.sql(
+            """
+            UPDATE $table
+            SET status          = :status,
+                last_error      = :lastError,
+                next_attempt_at = now() + (:retryAfterMs::bigint * interval '1 millisecond'),
+                processed_at    = CASE WHEN :status = 'RETRY' THEN NULL ELSE now() END,
+                locked_until    = NULL
+            WHERE id = :id AND status = 'PROCESSING' AND claim_token = :claimToken
+            """.trimIndent(),
+        )
+            .param("status", status.name)
+            .param("lastError", lastError?.take(200))
+            .param("retryAfterMs", retryAfter?.toMillis())
+            .param("id", claimed.id)
+            .param("claimToken", claimed.claimToken)
+            .update() == 1
+
+    /** 일시 실패: 간격을 두 배씩 늘려 가며 다시 시도하고, 한도를 넘으면 DEAD 로 둔다 */
+    fun retryOrGiveUp(claimed: Claimed, cause: String, maxAttempts: Int, backoffBase: Duration) {
+        if (claimed.attempt >= maxAttempts) {
+            // 알림이 붙을 자리다. 지금은 로그만 남긴다.
+            log.error("{} 처리를 포기한다 id={} attempt={} : {}", table, claimed.id, claimed.attempt, cause)
+            finish(claimed, QueueStatus.DEAD, lastError = cause)
+        } else {
+            finish(claimed, QueueStatus.RETRY, lastError = cause, retryAfter = backoffBase.multipliedBy(1L shl (claimed.attempt - 1)))
+        }
+    }
+
+    /** 영구 실패: 다시 해도 결과가 같다 */
+    fun fail(claimed: Claimed, reason: String) {
+        log.warn("{} 을 처리할 수 없다 id={} : {}", table, claimed.id, reason)
+        finish(claimed, QueueStatus.FAILED, lastError = reason)
+    }
+}
