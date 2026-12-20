@@ -287,6 +287,8 @@ class VendorFailoverTest : PaymentTestSupport() {
         val otherServer = PaymentService(
             repository,
             VendorRouter(pgProperties.vendors, otherHealth, Random()),
+            otherHealth,
+            pgProperties,
             PgCallRecorder(pgClients, otherHealth, repository, callbackUrl),
             applier, points, sideEffectRepository, transaction,
         )

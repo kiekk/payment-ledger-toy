@@ -39,6 +39,7 @@ class VendorHealth(
         var openedAt: Instant? = null
         var step = 0
         var stepSuccesses = 0
+        var stepStartedAt: Instant? = null
     }
 
     private val gauges: Map<String, Gauge> = vendors.associateWith { Gauge() }
@@ -111,11 +112,14 @@ class VendorHealth(
             return
         }
         if (++gauge.stepSuccesses < properties.recoveryStepCalls) return
+        // 성공 횟수만 보면, 이 벤더를 기다리던 조회가 한꺼번에 몰려와 확인 단계를 한순간에 끝낸다.
+        if (Duration.between(gauge.stepStartedAt, now) < properties.recoveryStepHold) return
 
         gauge.step++
         gauge.stepSuccesses = 0
+        gauge.stepStartedAt = now
         if (gauge.step >= properties.recoverySteps.size) {
-            transitions += VendorTransition(vendor, gauge.state, VendorState.CLOSED, "확인 호출이 단계마다 ${properties.recoveryStepCalls}번 성공했다")
+            transitions += VendorTransition(vendor, gauge.state, VendorState.CLOSED, "확인 호출이 단계마다 ${properties.recoveryStepCalls}번 넘게 성공했다")
             gauge.state = VendorState.CLOSED
         }
     }
@@ -139,6 +143,7 @@ class VendorHealth(
                 gauge.state = VendorState.HALF_OPEN
                 gauge.step = 0
                 gauge.stepSuccesses = 0
+                gauge.stepStartedAt = now
             }
             block(gauge, now, transitions)
         }

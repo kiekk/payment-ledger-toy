@@ -10,6 +10,8 @@ ledger:
       open-for: 30s
       recovery-steps: [0.5]
       recovery-step-calls: 2
+      # 단계 유지 시간은 판정 단위 테스트에서 따로 본다.
+      recovery-step-hold: 0s
   recovery:
     # 테스트는 복구를 직접 부른다.
     enabled: false

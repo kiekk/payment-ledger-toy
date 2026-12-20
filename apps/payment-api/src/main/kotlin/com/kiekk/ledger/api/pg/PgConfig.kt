@@ -32,7 +32,18 @@ data class VendorHealthProperties(
     /** 확인하는 동안 가중치에 곱하는 비율. 단계마다 [recoveryStepCalls] 번 성공하면 다음 단계로 간다 */
     val recoverySteps: List<Double> = listOf(0.1, 0.5),
     val recoveryStepCalls: Int = 5,
+    /** 단계마다 적어도 이만큼 머문다. 밀려 있던 조회가 한꺼번에 성공해도 그 안에는 다음 단계로 가지 않는다 */
+    val recoveryStepHold: Duration = Duration.ofSeconds(5),
 )
+
+/** 벤더 장애로 결과를 모르는 결제가 있는 주문에 새 결제 요청이 왔을 때 */
+enum class PendingPolicy {
+    /** 그 결제가 확정될 때까지 새 결제를 만들지 않는다. 회원은 벤더가 돌아올 때까지 기다린다 */
+    WAIT,
+
+    /** 그 결제를 실패로 확정하고 다른 벤더로 새 결제를 만든다. 원래 벤더가 승인해 둔 경우 이중 승인이 생겼다가 취소된다 */
+    RETRY_OTHER_VENDOR,
+}
 
 @ConfigurationProperties("ledger.pg")
 data class PgProperties(
@@ -40,6 +51,7 @@ data class PgProperties(
     val connectTimeout: Duration = Duration.ofSeconds(1),
     val readTimeout: Duration = Duration.ofSeconds(3),
     val health: VendorHealthProperties = VendorHealthProperties(),
+    val pendingPolicy: PendingPolicy = PendingPolicy.WAIT,
 ) {
     init {
         require(vendors.isNotEmpty()) { "ledger.pg.vendors 에 벤더가 하나 이상 있어야 한다" }

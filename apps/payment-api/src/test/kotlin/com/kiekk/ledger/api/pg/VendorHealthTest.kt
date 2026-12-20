@@ -22,6 +22,7 @@ class VendorHealthTest {
         openFor = Duration.ofSeconds(30),
         recoverySteps = listOf(0.1, 0.5),
         recoveryStepCalls = 2,
+        recoveryStepHold = Duration.ZERO,
     )
     private val health = newHealth(properties)
 
@@ -183,6 +184,46 @@ class VendorHealthTest {
         health.fail(times = 3)
         clock.advance(seconds(5))
         assertEquals(VendorState.CLOSED, health.state("A"))
+    }
+
+    // ---- 7-2 완료 기준 6
+
+    @Test
+    fun `확인 단계마다 최소 시간을 머문다 - 성공이 몰려도 그 안에는 다음 단계로 가지 않는다`() {
+        val held = newHealth(properties.copy(recoveryStepHold = seconds(5)))
+        held.fail(times = 4)
+        clock.advance(seconds(5))
+        held.fail()
+        clock.advance(seconds(30))
+        assertEquals(VendorState.HALF_OPEN, held.state("A"))
+
+        // 이 벤더를 기다리던 조회 100건이 한꺼번에 성공했다.
+        held.succeed(times = 100)
+        assertEquals(0.1, held.weightFactor("A"))
+
+        clock.advance(seconds(5))
+        held.succeed()
+        assertEquals(0.5, held.weightFactor("A"))
+        held.succeed(times = 100)
+        assertEquals(VendorState.HALF_OPEN, held.state("A"))
+
+        clock.advance(seconds(5))
+        held.succeed()
+        assertEquals(VendorState.CLOSED, held.state("A"))
+    }
+
+    @Test
+    fun `확인 단계에 머무는 동안에도 실패하면 바로 다시 차단한다`() {
+        val held = newHealth(properties.copy(recoveryStepHold = seconds(5)))
+        held.fail(times = 4)
+        clock.advance(seconds(5))
+        held.fail()
+        clock.advance(seconds(30))
+
+        held.succeed(times = 100)
+        held.fail()
+
+        assertEquals(VendorState.OPEN, held.state("A"))
     }
 
     // ---- 완료 기준 10 (S-15)

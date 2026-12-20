@@ -46,6 +46,11 @@ class PaymentRepository(
     fun findById(id: Long): Payment? =
         jdbc.sql("SELECT * FROM payment WHERE id = :id").param("id", id).query(MAPPER).optional().orElse(null)
 
+    /** 그 주문의 진행 중이거나 승인된 결제. 주문마다 많아야 1건이다 */
+    fun findLiveByOrderId(orderId: String): Payment? =
+        jdbc.sql("SELECT * FROM payment WHERE order_id = :orderId AND status IN ('REQUESTED', 'UNKNOWN', 'APPROVED', 'CANCEL_REQUESTED')")
+            .param("orderId", orderId).query(MAPPER).optional().orElse(null)
+
     fun findByIdempotencyKey(memberId: Long, idempotencyKey: String): Payment? =
         jdbc.sql("SELECT * FROM payment WHERE member_id = :memberId AND idempotency_key = :key")
             .param("memberId", memberId).param("key", idempotencyKey).query(MAPPER).optional().orElse(null)

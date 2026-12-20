@@ -1,6 +1,9 @@
 package com.kiekk.ledger.api.payment
 
 import com.kiekk.ledger.api.pg.PgApproveResult
+import com.kiekk.ledger.api.pg.PendingPolicy
+import com.kiekk.ledger.api.pg.PgProperties
+import com.kiekk.ledger.api.pg.VendorHealth
 import com.kiekk.ledger.api.pg.VendorRouter
 import com.kiekk.ledger.api.sideeffect.SideEffectRepository
 import com.kiekk.ledger.api.sideeffect.SideEffectType
@@ -31,6 +34,8 @@ class NotRefundableException(status: PaymentStatus) : RuntimeException("환불�
 class PaymentService(
     private val repository: PaymentRepository,
     private val router: VendorRouter,
+    private val health: VendorHealth,
+    private val pgProperties: PgProperties,
     private val pgCalls: PgCallRecorder,
     private val applier: PaymentApplier,
     private val points: PaymentPoints,
@@ -57,7 +62,7 @@ class PaymentService(
             // 같은 멱등 키의 요청이 동시에 오면 멱등 키 유니크보다 주문 유니크 인덱스에 먼저 걸릴 수 있다.
             // 그때는 주문 충돌이 아니라 같은 요청의 반복이다.
             repository.findByIdempotencyKey(command.memberId, command.idempotencyKey)?.let { return it }
-            throw OrderAlreadyHasPaymentException(command.orderId)
+            retryOnOtherVendor(command, vendor) ?: throw OrderAlreadyHasPaymentException(command.orderId)
         }
         // 같은 멱등 키의 요청이 이미 결제를 만들었다. PG 를 다시 부르지 않고 그 결제를 돌려준다.
             ?: return checkNotNull(repository.findByIdempotencyKey(command.memberId, command.idempotencyKey))
@@ -103,6 +108,30 @@ class PaymentService(
     }
 
     /**
+     * RETRY_OTHER_VENDOR 정책. 주문의 기존 결제가 차단 중인 벤더에 묶여 결과를 모르는 상태면,
+     * 그 결제를 실패로 확정해 포인트 보류를 풀고 [vendor] 로 새 결제를 만든다. 해당하지 않으면 null 이다.
+     *
+     * 기존 벤더가 실제로는 승인해 두었을 수 있다. 확인하지 않고 실패로 확정하는 것이므로, 같은 트랜잭션에
+     * "그 벤더의 승인을 취소해야 한다"는 기록을 남긴다. 벤더가 돌아오면 부수효과 워커가 조회해서 승인이 있으면 취소한다.
+     * 그 사이에는 한 주문이 두 벤더에서 승인돼 있을 수 있다. 이 정책이 감수하는 비용이다.
+     */
+    private fun retryOnOtherVendor(command: PaymentCommand, vendor: String): Payment? {
+        if (pgProperties.pendingPolicy != PendingPolicy.RETRY_OTHER_VENDOR) return null
+        val stuck = repository.findLiveByOrderId(command.orderId)
+            ?.takeIf { it.memberId == command.memberId && it.status == PaymentStatus.UNKNOWN }
+            ?.takeIf { it.pgVendor != vendor && !health.allows(it.pgVendor) }
+            ?: return null
+
+        return transaction.execute { status ->
+            // 같은 주문의 요청이 동시에 와도 이 전이에 성공하는 것은 하나다. 진 쪽은 아무것도 바꾸지 않는다.
+            val failed = applier.apply(stuck.id, PaymentOutcome.Failed(RETRIED_ON_OTHER_VENDOR))
+            val created = if (failed) create(command, vendor) else null
+            if (created == null) status.setRollbackOnly() else sideEffects.insertIfAbsent(SideEffectType.PG_CANCEL, stuck.id)
+            created
+        }
+    }
+
+    /**
      * 전액 환불을 요청한다. 여기서 PG 를 부르지 않는다.
      * 상태를 CANCEL_REQUESTED 로 바꾸고 "PG 취소를 해야 한다"는 기록을 같은 트랜잭션에 남긴다.
      * PG 호출과 포인트 환불은 부수효과 워커가 커밋 뒤에 한다.
@@ -126,4 +155,8 @@ class PaymentService(
 
     fun find(memberId: Long, paymentId: Long): Payment? =
         repository.findById(paymentId)?.takeIf { it.memberId == memberId }
+
+    companion object {
+        const val RETRIED_ON_OTHER_VENDOR = "RETRIED_ON_OTHER_VENDOR"
+    }
 }
