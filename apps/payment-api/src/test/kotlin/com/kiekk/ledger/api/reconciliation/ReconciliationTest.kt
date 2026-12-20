@@ -41,7 +41,7 @@ class ReconciliationTest : PaymentTestSupport() {
     }
 
     private fun reconcile(date: String = today.toString()): RunResult =
-        internalApi.post().uri("/internal/reconciliations?date={date}", date)
+        internalApi.post().uri("/internal/reconciliations?vendor=A&date={date}", date)
             .exchange { _, response -> RunResult(response.statusCode, response.bodyTo(Map::class.java)) }
 
     private fun getRun(runId: Long): RunResult =
@@ -284,13 +284,13 @@ class ReconciliationTest : PaymentTestSupport() {
     fun `다른 쪽이 대사를 돌리는 중이면 409 로 건너뛰고 아무것도 하지 않는다`() {
         pgScenario(1, step(responseFault = "TIMEOUT", processBeforeFault = true, callbackDrop = true))
         val paymentId = pay().paymentId
-        val token = jobLock.tryAcquire(ReconciliationService.LOCK_NAME, Duration.ofMinutes(1))!!
+        val token = jobLock.tryAcquire(ReconciliationService.lockName("A"), Duration.ofMinutes(1))!!
 
         assertEquals(HttpStatus.CONFLICT, reconcile().status)
         assertEquals(PaymentStatus.UNKNOWN, statusOf(paymentId))
         assertEquals(0L, jdbc.sql("SELECT count(*) FROM reconciliation_run").query(Long::class.java).single())
 
-        jobLock.release(ReconciliationService.LOCK_NAME, token)
+        jobLock.release(ReconciliationService.lockName("A"), token)
         assertEquals(HttpStatus.OK, reconcile().status)
         // 대사가 끝나면 잠금을 푼다.
         assertEquals(HttpStatus.OK, reconcile().status)

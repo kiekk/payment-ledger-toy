@@ -1,7 +1,7 @@
 package com.kiekk.ledger.api.payment
 
 import com.kiekk.ledger.api.pg.PgApproveResult
-import com.kiekk.ledger.api.pg.PgClient
+import com.kiekk.ledger.api.pg.VendorRouter
 import com.kiekk.ledger.api.sideeffect.SideEffectRepository
 import com.kiekk.ledger.api.sideeffect.SideEffectType
 import org.springframework.dao.DuplicateKeyException
@@ -21,13 +21,16 @@ class OrderAlreadyHasPaymentException(orderId: String) : RuntimeException("주�
 
 class InsufficientBalanceException : RuntimeException("포인트 잔액이 모자란다")
 
+/** 모든 벤더가 차단 중이라 새 결제를 받을 수 없다 */
+class NoVendorAvailableException : RuntimeException("지금 결제를 받을 수 있는 PG 가 없다")
+
 /** 승인된 결제만 환불할 수 있다 */
 class NotRefundableException(status: PaymentStatus) : RuntimeException("환불할 수 없는 상태다: $status")
 
 @Service
 class PaymentService(
     private val repository: PaymentRepository,
-    private val pgClient: PgClient,
+    private val router: VendorRouter,
     private val pgCalls: PgCallRecorder,
     private val applier: PaymentApplier,
     private val points: PaymentPoints,
@@ -43,8 +46,13 @@ class PaymentService(
      * 2와 3 사이에서 죽으면 결제는 REQUESTED, 포인트는 보류로 남고 복구가 PG 를 조회해 확정하거나 해제한다.
      */
     fun request(command: PaymentCommand): Payment {
+        // 벤더는 결제 행을 만들 때 정하고 그 뒤로 바꾸지 않는다. 조회, 취소, 콜백, 대사가 모두 이 벤더로만 간다.
+        val vendor = router.pick()
+            // 받을 벤더가 없으면 결제 행도 포인트 보류도 만들지 않는다. 이미 만든 결제의 반복 요청이면 그 결제를 돌려준다.
+            ?: return repository.findByIdempotencyKey(command.memberId, command.idempotencyKey) ?: throw NoVendorAvailableException()
+
         val created = try {
-            create(command)
+            create(command, vendor)
         } catch (e: DuplicateKeyException) {
             // 같은 멱등 키의 요청이 동시에 오면 멱등 키 유니크보다 주문 유니크 인덱스에 먼저 걸릴 수 있다.
             // 그때는 주문 충돌이 아니라 같은 요청의 반복이다.
@@ -68,7 +76,7 @@ class PaymentService(
     }
 
     /** 결제 행을 만들고 포인트를 보류한다. 같은 멱등 키의 결제가 이미 있으면 null 이다 */
-    private fun create(command: PaymentCommand): Payment? {
+    private fun create(command: PaymentCommand, vendor: String): Payment? {
         var insufficient = false
         val created = transaction.execute { status ->
             val payment = repository.insertIfAbsent(
@@ -77,7 +85,7 @@ class PaymentService(
                 orderId = command.orderId,
                 pointAmount = command.pointAmount,
                 cardAmount = command.cardAmount,
-                pgVendor = pgClient.vendor,
+                pgVendor = vendor,
             ) ?: return@execute null
 
             if (!points.hold(payment)) {

@@ -6,6 +6,7 @@ import com.kiekk.ledger.api.payment.PaymentOutcome
 import com.kiekk.ledger.api.payment.PaymentRepository
 import com.kiekk.ledger.api.payment.PgCallRecorder
 import com.kiekk.ledger.api.pg.PgQueryResult
+import com.kiekk.ledger.api.pg.VendorHealth
 import com.kiekk.ledger.api.queue.QueueStatus
 import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
@@ -49,6 +50,7 @@ class CallbackWorker(
     private val payments: PaymentRepository,
     private val pgCalls: PgCallRecorder,
     private val applier: PaymentApplier,
+    private val health: VendorHealth,
     private val transaction: TransactionTemplate,
     private val jsonMapper: JsonMapper,
     private val properties: CallbackWorkerProperties,
@@ -80,6 +82,11 @@ class CallbackWorker(
 
     /** 선점한 콜백 하나를 처리한다. 완료(DONE)했으면 true 다 */
     fun process(callback: ClaimedCallback): Boolean {
+        // 콜백을 보낸 벤더가 차단 중이면 조회해도 답이 없다. 시도로 세지 않고 돌려놓는다.
+        if (!health.allows(callback.pgVendor)) {
+            inbox.queue.release(callback, properties.backoffBase)
+            return false
+        }
         val paymentId = runCatching { jsonMapper.readTree(callback.payload)["merchantPaymentId"].asString().toLong() }
             .getOrElse { return fail(callback, "BAD_PAYLOAD") }
         val payment = payments.findById(paymentId)?.takeIf { it.pgVendor == callback.pgVendor }

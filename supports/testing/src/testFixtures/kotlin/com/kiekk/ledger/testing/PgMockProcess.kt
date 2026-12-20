@@ -14,7 +14,7 @@ import java.time.Duration
 
 /**
  * pg-mock 의 실행 파일(jar)을 별도 프로세스로 띄운다. 자기 PostgreSQL 컨테이너를 따로 갖는다.
- * 테스트 JVM 하나에 하나만 띄워 같이 쓰고, JVM 이 끝날 때 내린다.
+ * 테스트 JVM 하나에 벤더마다 하나씩만 띄워 같이 쓰고, JVM 이 끝날 때 내린다.
  *
  * jar 경로는 시스템 프로퍼티 `pgmock.jar` 로 받는다. pg-mock 의 코드나 타입은 참조하지 않는다.
  */
@@ -56,6 +56,9 @@ class PgMockProcess private constructor(
     companion object {
         /** 처음 부를 때 띄운다 */
         val shared: PgMockProcess by lazy { start(vendor = "A") }
+
+        /** 두 번째 벤더. 장부와 장애 설정이 A 와 따로다 */
+        val sharedB: PgMockProcess by lazy { start(vendor = "B") }
 
         private fun start(vendor: String): PgMockProcess {
             val jar = File(checkNotNull(System.getProperty("pgmock.jar")) { "시스템 프로퍼티 pgmock.jar 가 없다" })

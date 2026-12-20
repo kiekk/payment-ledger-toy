@@ -110,7 +110,11 @@ class HttpPgClient(
             null
         }
 
-    /** 벤더가 실제로 승인하고 취소하지 않은 금액의 합. 불변식 V4 검사에만 쓴다 (시험용 API) */
-    fun approvedAmountInLedger(): Long =
-        restClient.get().uri("/pg/admin/ledger").retrieve().body(JsonNode::class.java)!!["approvedAmount"].asLong()
+    /** 벤더의 장부에서 승인되고 취소되지 않은 거래. 불변식 V4, V9 검사에만 쓴다 (시험용 API) */
+    fun approvedInLedger(): List<PgLedgerApproval> =
+        restClient.get().uri("/pg/admin/ledger").retrieve().body(JsonNode::class.java)!!["transactions"].toList()
+            .filter { it["status"].asString() == "APPROVED" }
+            .map { PgLedgerApproval(vendor, it["transactionKey"].asString(), it["merchantOrderId"].asString(), it["amount"].asLong()) }
 }
+
+data class PgLedgerApproval(val vendor: String, val transactionKey: String, val merchantOrderId: String, val amount: Long)

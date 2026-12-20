@@ -169,4 +169,37 @@ class PaymentInvariantTest : IntegrationTestSupport() {
         assertEquals("vendor:A", result.violations.single().subject)
         assertEquals("internal_approved=0 pg_approved=7000", result.violations.single().detail)
     }
+
+    // ---- V9 (7단계)
+
+    @Test
+    fun `한 주문이 두 벤더에서 승인돼 있으면 V9 가 위반으로 돌려준다`() {
+        approveAtPg("1", 7_000)
+        assertTrue(checker.checkOrderApprovals().passed)
+
+        // 같은 주문이 벤더 B 에서도 승인됐다. 회원의 카드에서 돈이 두 번 나갔다.
+        RestClient.create(pgMockB.baseUrl).post().uri("/pg/v1/payments")
+            .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", "2")
+            .body(mapOf("merchantPaymentId" to "2", "merchantOrderId" to "order-1", "amount" to 7_000))
+            .retrieve().toBodilessEntity()
+
+        val violation = checker.checkOrderApprovals().violations.single()
+        assertEquals("order:order-1", violation.subject)
+        assertTrue(Regex("A:A-\\S+=7000 B:B-\\S+=7000").matches(violation.detail), violation.detail)
+    }
+
+    @Test
+    fun `한쪽 승인이 취소되면 V9 위반이 아니다`() {
+        approveAtPg("1", 7_000)
+        val pgB = RestClient.create(pgMockB.baseUrl)
+        val key = pgB.post().uri("/pg/v1/payments")
+            .contentType(MediaType.APPLICATION_JSON)
+            .header("Idempotency-Key", "2")
+            .body(mapOf("merchantPaymentId" to "2", "merchantOrderId" to "order-1", "amount" to 7_000))
+            .retrieve().body(Map::class.java)!!["transactionKey"]
+        pgB.post().uri("/pg/v1/payments/{key}/cancel", key).retrieve().toBodilessEntity()
+
+        assertTrue(checker.checkOrderApprovals().passed)
+    }
 }

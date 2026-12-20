@@ -98,6 +98,26 @@ class ClaimableQueue(
             .param("claimToken", claimed.claimToken)
             .update() == 1
 
+    /**
+     * 선점을 반납한다. 처리를 시도하지 않았으므로 시도 횟수도 되돌린다.
+     * 결제를 맡은 벤더가 차단 중일 때 쓴다. 벤더 장애가 길어져도 재시도 한도를 쓰지 않는다.
+     */
+    fun release(claimed: Claimed, retryAfter: Duration): Boolean =
+        jdbc.sql(
+            """
+            UPDATE $table
+            SET status          = 'RETRY',
+                attempt         = attempt - 1,
+                next_attempt_at = now() + (:retryAfterMs * interval '1 millisecond'),
+                locked_until    = NULL
+            WHERE id = :id AND status = 'PROCESSING' AND claim_token = :claimToken
+            """.trimIndent(),
+        )
+            .param("retryAfterMs", retryAfter.toMillis())
+            .param("id", claimed.id)
+            .param("claimToken", claimed.claimToken)
+            .update() == 1
+
     /** 일시 실패: 간격을 두 배씩 늘려 가며 다시 시도하고, 한도를 넘으면 DEAD 로 둔다 */
     fun retryOrGiveUp(claimed: Claimed, cause: String, maxAttempts: Int, backoffBase: Duration) {
         if (claimed.attempt >= maxAttempts) {

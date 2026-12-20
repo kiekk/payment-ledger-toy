@@ -51,6 +51,8 @@ class PaymentController(
             throw ResponseStatusException(HttpStatus.CONFLICT, e.message)
         } catch (e: InsufficientBalanceException) {
             throw ResponseStatusException(HttpStatusCode.valueOf(422), e.message)
+        } catch (e: NoVendorAvailableException) {
+            throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, e.message)
         }
         return payment.toResponseEntity()
     }

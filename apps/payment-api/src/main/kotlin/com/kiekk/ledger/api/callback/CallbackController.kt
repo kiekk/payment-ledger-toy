@@ -1,6 +1,6 @@
 package com.kiekk.ledger.api.callback
 
-import com.kiekk.ledger.api.pg.PgClient
+import com.kiekk.ledger.api.pg.PgClients
 import org.springframework.http.HttpStatus
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -19,13 +19,13 @@ import tools.jackson.databind.json.JsonMapper
 class CallbackController(
     private val inbox: CallbackInboxRepository,
     private val worker: CallbackWorker,
-    private val pgClient: PgClient,
+    private val pgClients: PgClients,
     private val jsonMapper: JsonMapper,
 ) {
 
     @PostMapping("/api/v1/pg/{vendor}/callbacks")
     fun receive(@PathVariable vendor: String, @RequestBody payload: String) {
-        if (vendor != pgClient.vendor) throw ResponseStatusException(HttpStatus.NOT_FOUND, "모르는 벤더다")
+        if (pgClients.find(vendor) == null) throw ResponseStatusException(HttpStatus.NOT_FOUND, "모르는 벤더다")
 
         val json = try {
             jsonMapper.readTree(payload)

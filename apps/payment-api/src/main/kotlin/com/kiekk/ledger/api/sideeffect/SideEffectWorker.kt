@@ -7,6 +7,7 @@ import com.kiekk.ledger.api.payment.PaymentRepository
 import com.kiekk.ledger.api.payment.PgCallRecorder
 import com.kiekk.ledger.api.pg.PgCancelResult
 import com.kiekk.ledger.api.pg.PgQueryResult
+import com.kiekk.ledger.api.pg.VendorHealth
 import com.kiekk.ledger.api.queue.QueueStatus
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -43,6 +44,7 @@ class SideEffectWorker(
     private val payments: PaymentRepository,
     private val pgCalls: PgCallRecorder,
     private val applier: PaymentApplier,
+    private val health: VendorHealth,
     private val transaction: TransactionTemplate,
     private val properties: SideEffectWorkerProperties,
 ) {
@@ -60,6 +62,11 @@ class SideEffectWorker(
 
     fun process(effect: ClaimedSideEffect): Boolean {
         val payment = payments.findById(effect.paymentId) ?: return fail(effect, "PAYMENT_NOT_FOUND")
+        // PG 취소는 승인한 벤더로만 보낸다. 그 벤더가 차단 중이면 복귀할 때까지 시도로 세지 않고 기다린다.
+        if (!health.allows(payment.pgVendor)) {
+            sideEffects.queue.release(effect, properties.backoffBase)
+            return false
+        }
 
         // 트랜잭션 밖에서 PG 를 부른다.
         val canceledKey = when (val state = pgCalls.query(payment, AttemptCaller.SIDE_EFFECT)) {

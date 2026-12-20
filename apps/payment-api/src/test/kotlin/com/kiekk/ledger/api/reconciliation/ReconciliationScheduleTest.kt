@@ -12,15 +12,16 @@ import kotlin.test.assertEquals
 class ReconciliationScheduleTest : IntegrationTestSupport() {
 
     @Test
-    fun `예약 작업이 전날 날짜로 대사를 돌리고 실행 기록을 남긴다`() {
+    fun `예약 작업이 벤더마다 전날 날짜로 대사를 돌리고 실행 기록을 남긴다`() {
         val deadline = System.currentTimeMillis() + 5_000
         var dates: List<LocalDate> = emptyList()
-        while (dates.isEmpty() && System.currentTimeMillis() < deadline) {
+        while (dates.size < 2 && System.currentTimeMillis() < deadline) {
             Thread.sleep(100)
-            dates = jdbc.sql("SELECT target_date FROM reconciliation_run WHERE finished_at IS NOT NULL")
+            dates = jdbc.sql("SELECT target_date FROM reconciliation_run WHERE finished_at IS NOT NULL ORDER BY pg_vendor")
                 .query(LocalDate::class.java).list().filterNotNull()
         }
 
-        assertEquals(listOf(LocalDate.now(ZoneOffset.UTC).minusDays(1)), dates)
+        val yesterday = LocalDate.now(ZoneOffset.UTC).minusDays(1)
+        assertEquals(listOf(yesterday, yesterday), dates)
     }
 }

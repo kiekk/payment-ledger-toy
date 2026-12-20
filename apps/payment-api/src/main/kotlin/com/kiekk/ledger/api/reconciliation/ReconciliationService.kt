@@ -7,9 +7,10 @@ import com.kiekk.ledger.api.payment.PaymentOutcome
 import com.kiekk.ledger.api.payment.PaymentRepository
 import com.kiekk.ledger.api.payment.PaymentStatus
 import com.kiekk.ledger.api.payment.PgCallRecorder
-import com.kiekk.ledger.api.pg.PgClient
+import com.kiekk.ledger.api.pg.PgClients
 import com.kiekk.ledger.api.pg.PgQueryResult
 import com.kiekk.ledger.api.pg.PgSettlementRow
+import com.kiekk.ledger.api.pg.VendorHealth
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.ConfigurationProperties
@@ -35,6 +36,9 @@ sealed interface ReconciliationResult {
 
     /** 다른 서버가 돌고 있어서 이번에는 돌지 않았다 */
     data object Skipped : ReconciliationResult
+
+    /** 벤더가 차단 중이라 돌지 않았다. 정산 파일도 조회도 받을 수 없다 */
+    data object VendorBlocked : ReconciliationResult
 }
 
 /** 정산 파일을 받지 못했다. 비교한 것이 없다 */
@@ -51,37 +55,41 @@ class ReconciliationService(
     private val jobLock: JobLock,
     private val repository: ReconciliationRepository,
     private val payments: PaymentRepository,
-    private val pgClient: PgClient,
+    private val pgClients: PgClients,
+    private val health: VendorHealth,
     private val pgCalls: PgCallRecorder,
     private val applier: PaymentApplier,
     private val properties: ReconciliationProperties,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
-    fun run(targetDate: LocalDate): ReconciliationResult {
-        val token = jobLock.tryAcquire(LOCK_NAME, properties.lockFor) ?: return ReconciliationResult.Skipped
+    /** 대사는 벤더마다 따로 돈다. 잠금도 벤더마다 따로다 */
+    fun run(vendor: String, targetDate: LocalDate): ReconciliationResult {
+        val pgClient = pgClients.get(vendor)
+        if (!health.allows(vendor)) return ReconciliationResult.VendorBlocked
+        val token = jobLock.tryAcquire(lockName(vendor), properties.lockFor) ?: return ReconciliationResult.Skipped
         try {
             val rows = pgClient.settlement(targetDate) ?: throw SettlementUnavailableException()
-            val runId = repository.start(pgClient.vendor, targetDate)
-            val comparedCount = compare(runId, targetDate, rows)
+            val runId = repository.start(vendor, targetDate)
+            val comparedCount = compare(runId, vendor, targetDate, rows)
             repository.finish(runId, comparedCount)
 
             val needsReview = repository.findDiffs(runId).count { it.handling == DiffHandling.NEEDS_REVIEW }
             // 알림이 붙을 자리다. 지금은 로그만 남긴다.
-            if (needsReview > 0) log.error("대사 결과 사람이 볼 건이 있다 date={} runId={} count={}", targetDate, runId, needsReview)
+            if (needsReview > 0) log.error("대사 결과 사람이 볼 건이 있다 vendor={} date={} runId={} count={}", vendor, targetDate, runId, needsReview)
             return ReconciliationResult.Completed(runId)
         } finally {
-            jobLock.release(LOCK_NAME, token)
+            jobLock.release(lockName(vendor), token)
         }
     }
 
     /** 비교한 결제 수를 돌려준다 */
-    private fun compare(runId: Long, targetDate: LocalDate, rows: List<PgSettlementRow>): Int {
+    private fun compare(runId: Long, vendor: String, targetDate: LocalDate, rows: List<PgSettlementRow>): Int {
         val byPayment = rows.groupBy { it.merchantPaymentId }
-        byPayment.values.forEach { compareOne(it)?.let { diff -> repository.insertDiffIfAbsent(runId, diff) } }
+        byPayment.values.forEach { compareOne(vendor, it)?.let { diff -> repository.insertDiffIfAbsent(runId, diff) } }
 
         // 내부에서는 승인인데 정산 파일에 없는 결제
-        val onlyInternal = payments.findCardApprovedOn(pgClient.vendor, targetDate)
+        val onlyInternal = payments.findCardApprovedOn(vendor, targetDate)
             .filterNot { it.id.toString() in byPayment.keys }
         onlyInternal.forEach {
             repository.insertDiffIfAbsent(
@@ -97,7 +105,7 @@ class ReconciliationService(
     }
 
     /** 정산 파일의 한 결제(승인 줄, 있으면 취소 줄)를 내부 결제와 비교한다. 차이가 없으면 null 이다 */
-    private fun compareOne(rows: List<PgSettlementRow>): ReconciliationDiff? {
+    private fun compareOne(vendor: String, rows: List<PgSettlementRow>): ReconciliationDiff? {
         val transactionKey = rows.first().transactionKey
         val pgAmount = rows.first().amount
         val pgCanceled = rows.any { it.type == "CANCELED" }
@@ -105,7 +113,7 @@ class ReconciliationService(
 
         val payment = rows.first().merchantPaymentId.toLongOrNull()
             ?.let(payments::findById)
-            ?.takeIf { it.pgVendor == pgClient.vendor }
+            ?.takeIf { it.pgVendor == vendor }
             ?: return ReconciliationDiff(
                 DiffKind.ONLY_IN_PG, null, transactionKey, internalValue = null, pgValue = pgValue,
                 handling = DiffHandling.NEEDS_REVIEW, note = "내부에 없는 결제다",
@@ -147,7 +155,7 @@ class ReconciliationService(
         repository.findRun(runId)?.let { it to repository.findDiffs(runId) }
 
     companion object {
-        const val LOCK_NAME = "reconciliation"
+        fun lockName(vendor: String) = "reconciliation:$vendor"
     }
 }
 
@@ -156,12 +164,17 @@ class ReconciliationService(
 @ConditionalOnProperty("ledger.reconciliation.enabled", havingValue = "true", matchIfMissing = true)
 class ReconciliationScheduler(
     private val service: ReconciliationService,
+    private val pgClients: PgClients,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
     @Scheduled(cron = "\${ledger.reconciliation.cron:0 10 0 * * *}", zone = "UTC")
     fun run() {
-        runCatching { service.run(LocalDate.now(ZoneOffset.UTC).minusDays(1)) }
-            .onFailure { log.error("대사 실패 : {}", it.toString()) }
+        val yesterday = LocalDate.now(ZoneOffset.UTC).minusDays(1)
+        pgClients.vendors.forEach { vendor ->
+            runCatching { service.run(vendor, yesterday) }
+                .onSuccess { if (it !is ReconciliationResult.Completed) log.warn("대사를 건너뛰었다 vendor={} : {}", vendor, it) }
+                .onFailure { log.error("대사 실패 vendor={} : {}", vendor, it.toString()) }
+        }
     }
 }

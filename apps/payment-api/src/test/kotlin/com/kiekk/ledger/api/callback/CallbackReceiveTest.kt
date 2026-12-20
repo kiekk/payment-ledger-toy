@@ -85,7 +85,7 @@ class CallbackReceiveTest : CallbackTestSupport() {
 
     @Test
     fun `모르는 벤더의 경로는 404 다`() {
-        assertEquals(HttpStatus.NOT_FOUND, postCallback(callbackBody(), vendor = "B"))
+        assertEquals(HttpStatus.NOT_FOUND, postCallback(callbackBody(), vendor = "C"))
         assertEquals(0, inboxRows().size)
     }
 

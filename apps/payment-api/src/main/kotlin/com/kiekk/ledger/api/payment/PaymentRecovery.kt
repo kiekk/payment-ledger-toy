@@ -1,6 +1,7 @@
 package com.kiekk.ledger.api.payment
 
 import com.kiekk.ledger.api.pg.PgQueryResult
+import com.kiekk.ledger.api.pg.VendorHealth
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.ConfigurationProperties
@@ -28,13 +29,17 @@ class PaymentRecovery(
     private val repository: PaymentRepository,
     private val pgCalls: PgCallRecorder,
     private val applier: PaymentApplier,
+    private val health: VendorHealth,
     private val properties: RecoveryProperties,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
     /** 확정한 결제 수를 돌려준다 */
     fun recoverOnce(): Int =
-        repository.findRecoveryTargets(properties.requestedGrace, properties.batchSize).count { target ->
+        repository.findRecoveryTargets(properties.requestedGrace, properties.batchSize)
+            // 결제를 맡은 벤더가 차단 중이면 쉰다. 다른 벤더에 물어봐도 답이 없고, 다른 벤더로 다시 보내면 이중 승인이 난다.
+            .filter { health.allows(it.payment.pgVendor) }
+            .count { target ->
             runCatching { recover(target) }
                 .onFailure { log.warn("결제 복구 실패 paymentId={} : {}", target.payment.id, it.toString()) }
                 .getOrDefault(false)
