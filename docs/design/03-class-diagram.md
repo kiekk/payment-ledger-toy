@@ -546,6 +546,9 @@ classDiagram
 - 벤더를 고르는 곳은 `selectForNewPayment` 하나뿐이고, 새 결제를 만들 때만 불린다. 그 밖의 모든 호출은 결제에 기록된 벤더로 `clientOf`를 부른다.
 - `CallOutcome.BUSINESS_DECLINE`(카드 거절)은 벤더의 건강과 무관하므로 실패로 세지 않는다(S-5).
 - `VendorHealth`는 직접 구현한다. 라이브러리의 서킷 브레이커를 쓰면 "지속 시간 조건"(S-6)과 "가중치를 단계적으로 되돌리는 복귀"(S-9)를 넣기 어렵고, 판정 과정을 재서 보여 주는 것이 이 단계의 목적이기 때문이다.
+- 구현하면서 달라진 이름(7-1단계): `PgRouter`는 `VendorRouter`(`pick`), `clientOf`는 `PgClients.get`이다. `VendorHealthRegistry`와 벤더별 `VendorHealth`는 `VendorHealth` 하나로 합쳤다(벤더별 상태는 안쪽에 둔다). `CallOutcome` 대신 `record(vendor, failed, elapsed)`로 받고, `VendorHealthEventRecorder`는 상태가 바뀔 때 불리는 콜백이다.
+- 가중치 0 은 대기 벤더다. 평소에는 받지 않고 다른 벤더가 모두 차단일 때만 받는다.
+- 차단 중인 벤더의 수신함·부수효과 행은 `ClaimableQueue.release`로 선점을 반납한다. 시도 횟수를 되돌린다.
 - 건강 상태는 서버 메모리에 둔다. 잃어도 결과가 같고(다시 관측하면 된다), 서버마다 달라도 결제마다 벤더가 기록돼 있어 정합성에 영향이 없다(X-13).
 
 ---

@@ -2,7 +2,7 @@
 
 포인트 지갑과 카드 결제를 가진 작은 결제 서버를 만들고, **장애를 일부러 내는 PG mock** 앞에서 돈이 맞는지를 검사기로 증명하는 학습용 프로젝트.
 
-> 상태: **0~6단계 완료** (뼈대, PG mock, 포인트 지갑, 카드 결제, 콜백 수신함, 복합 결제와 환불, 대사). 설계 문서를 먼저 쓰고 단계별로 구현한다.
+> 상태: **0~6단계와 7-1단계 완료** (뼈대, PG mock, 포인트 지갑, 카드 결제, 콜백 수신함, 복합 결제와 환불, 대사, 벤더 이중화와 자동 전환). 설계 문서를 먼저 쓰고 단계별로 구현한다.
 
 ## 왜 만드나
 
@@ -106,7 +106,8 @@ flowchart LR
 | 4 | 콜백 수신함 (DB 큐, 선점·리스·선점 토큰) | 완료 |
 | 5 | 복합 결제와 환불 (포인트 보류·확정·해제, 아웃박스로 PG 취소) | 완료 |
 | 6 | 대사 (정산 파일 비교, 차이 분류, 단일 실행 잠금) | 완료 |
-| 7 | 벤더 이중화와 자동 전환 (가중 라우팅, 차단과 복귀, 정책 비교) | 예정 |
+| 7-1 | 벤더 이중화와 자동 전환 (가중 라우팅, 건강 판정, 차단과 복귀) | 완료 |
+| 7-2 | 확인 중인 결제의 정책 비교 (`WAIT`, `RETRY_OTHER_VENDOR`), 전환 횟수 측정 | 예정 |
 | 8 | 서버 2대, 강제 종료 시험 | 예정 |
 | 9 | 콜백 처리를 Kafka로 바꿔 비교 | 예정 |
 
@@ -148,13 +149,14 @@ docker compose up -d                       # PostgreSQL (payment, pgmock_a, pgmo
 ./gradlew :apps:payment-api:bootRun        # http://localhost:8080
 ./gradlew :apps:pg-mock:bootRun            # 벤더 A, http://localhost:8090
 
-# 벤더 B 를 하나 더 띄운다 (이름, 포트, DB 만 바꾼다)
+# 벤더 B 를 하나 더 띄운다 (이름, 포트, DB 만 바꾼다). 결제 서버는 A 와 B 에 90:10 으로 나눠 보낸다.
 PGMOCK_VENDOR=B PGMOCK_PORT=8091 PGMOCK_DB=pgmock_b ./gradlew :apps:pg-mock:bootRun
 
 # 확인
 curl localhost:8080/actuator/health
 curl localhost:8090/actuator/health
 curl localhost:8080/internal/invariants    # 불변식 검사
+curl localhost:8080/internal/vendors       # 이 서버가 판정한 벤더별 상태와 지금 가중치
 curl localhost:8090/pg/admin/ledger        # 벤더 A 의 내부 장부
 
 # 포인트 충전과 조회
@@ -287,7 +289,7 @@ PG 취소를 "처리한 뒤 타임아웃"으로 만들어도(`"operation": "CANC
 대사는 PG 의 일별 정산 파일과 내부 결제를 비교한다. 매일 00:10 UTC 에 전날 치를 돌고, 직접 돌릴 수도 있다.
 
 ```bash
-curl -X POST "localhost:8080/internal/reconciliations?date=$(date -u +%F)"   # 오늘(UTC) 치를 지금 돌린다
+curl -X POST "localhost:8080/internal/reconciliations?vendor=A&date=$(date -u +%F)"   # 벤더 A 의 오늘(UTC) 치를 지금 돌린다
 curl localhost:8080/internal/reconciliations/1                              # 실행 기록과 차이 목록
 ```
 
@@ -301,6 +303,29 @@ curl localhost:8080/internal/reconciliations/1                              # �
 정산 파일의 불일치는 pg-mock 에 `PUT /pg/admin/settlement-tamper` 로 만든다(금액 바꿈, 행 빠짐, 없는 행 추가). 콜백을 잃고 복구도 돌지 않은 결제(위의 각본에 `"callback": {"drop": true}`)를 대사가 맞추는 것도 볼 수 있다.
 
 대사는 한 번에 한 서버에서만 돈다. `job_lock` 테이블의 행을 만료 시각과 함께 잡고, 못 잡은 쪽은 409 로 건너뛴다. 잠금은 "대체로 한 번"만 보장하므로, 같은 날짜로 다시 돌려도 실행 기록과 차이 행이 늘지 않게 했다.
+
+### 벤더 장애와 자동 전환 보기
+
+새 결제는 벤더 A 와 B 에 가중치(90:10)대로 나뉜다. 결제를 맡은 벤더는 결제 행을 만들 때 기록되고 바뀌지 않는다. 조회, 취소, 콜백 처리, 대사는 모두 그 벤더로만 간다.
+
+```bash
+# 벤더 A 를 20초 동안 전체 장애로 만든다 (날짜 계산은 macOS 기준)
+curl -X PUT localhost:8090/pg/admin/outage -H 'Content-Type: application/json' \
+  -d "{\"startsAt\":\"$(date -u +%FT%TZ)\",\"endsAt\":\"$(date -u -v+20S +%FT%TZ)\",\"fault\":\"SERVER_ERROR\"}"
+
+curl localhost:8080/internal/vendors       # 결제를 계속 보내면서 상태가 바뀌는 것을 본다
+```
+
+| 상태 | 뜻 |
+|---|---|
+| `CLOSED` | 정상. 가중치대로 받는다 |
+| `OPEN` | 차단. 새 결제를 받지 않는다. 이 벤더가 맡은 결제의 조회·취소·콜백 처리·대사도 쉬고, 그동안 재시도 횟수를 쓰지 않는다 |
+| `HALF_OPEN` | 확인 중. 줄인 가중치로 일부만 받고, 성공이 쌓이면 단계적으로 되돌린다. 실패하면 다시 차단한다 |
+
+- 차단 조건은 두 겹이다. 시간 창(10초) 안의 실패율이나 느린 호출 비율이 기준을 넘고, 그 상태가 5초 이상 이어져야 한다. 타임아웃·5xx·연결 실패만 실패로 세고, PG 가 받아 보고 거절한 것은 세지 않는다.
+- 전환은 새 결제에만 일어난다. A 에 나갔다가 결과를 모르는 결제는 B 로 다시 보내지 않고 A 가 돌아온 뒤 A 의 조회로 확정한다. B 로 다시 보내면 A 가 실제로는 승인해 둔 경우 돈이 두 번 나간다(V9).
+- 모든 벤더가 차단이면 결제를 만들지 않고 503 이다.
+- 판정은 서버의 메모리에만 있다. 서버마다 판정이 달라도 결제마다 벤더가 기록돼 있어 결과가 같다. 차단과 복귀는 `vendor_health_event` 에 남는다.
 
 ## 불변식 검사기
 
