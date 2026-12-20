@@ -48,6 +48,12 @@ ledger:
       # 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다.
       backoff-base: 2s
       batch-size: 20
+  reconciliation:
+    enabled: true
+    # 매일 00:10 UTC 에 전날 치 정산 파일과 비교한다.
+    cron: "0 10 0 * * *"
+    # 단일 실행 잠금이 유효한 시간. 대사 한 번보다 충분히 길어야 한다.
+    lock-for: 10m
   side-effect:
     # 커밋 뒤에 실행할 PG 취소(환불, 늦은 승인의 취소)를 집는 워커.
     worker:

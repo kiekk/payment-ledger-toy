@@ -3,7 +3,10 @@ package com.kiekk.ledger.api.payment
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
+import java.sql.Timestamp
 import java.time.Duration
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 data class RecoveryTarget(val payment: Payment, val age: Duration)
 
@@ -91,6 +94,22 @@ class PaymentRepository(
             .param("limit", limit)
             .query { rs, rowNum -> RecoveryTarget(MAPPER.mapRow(rs, rowNum), Duration.ofMillis(rs.getLong("age_ms"))) }
             .list()
+
+    /** 그 날짜(UTC)에 요청됐고 카드 승인이 살아 있는 결제. 대사가 "내부에만 있는 승인"을 찾을 때 쓴다 */
+    fun findCardApprovedOn(pgVendor: String, date: LocalDate): List<Payment> =
+        jdbc.sql(
+            """
+            SELECT * FROM payment
+            WHERE pg_vendor = :pgVendor AND card_amount > 0
+              AND status IN ('APPROVED', 'CANCEL_REQUESTED')
+              AND requested_at >= :from AND requested_at < :until
+            ORDER BY id
+            """.trimIndent(),
+        )
+            .param("pgVendor", pgVendor)
+            .param("from", Timestamp.from(date.atStartOfDay().toInstant(ZoneOffset.UTC)))
+            .param("until", Timestamp.from(date.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC)))
+            .query(MAPPER).list()
 
     fun insertAttempt(
         paymentId: Long,

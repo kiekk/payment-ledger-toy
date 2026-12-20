@@ -8,6 +8,7 @@ import org.springframework.web.client.RestClient
 import org.springframework.web.client.RestClientException
 import tools.jackson.databind.JsonNode
 import java.time.Duration
+import java.time.LocalDate
 
 /**
  * HTTP 로 PG 를 부른다. 판정 원칙: 확실한 것만 확정하고 나머지는 전부 "모름"이다.
@@ -89,6 +90,24 @@ class HttpPgClient(
             else PgCancelResult.Rejected("PG_CANCEL_REJECTED_${code ?: e.statusCode.value()}")
         } catch (e: RestClientException) {
             PgCancelResult.Unknown(e.javaClass.simpleName)
+        }
+
+    override fun settlement(date: LocalDate): List<PgSettlementRow>? =
+        try {
+            restClient.get().uri("/pg/v1/settlements?date={date}", date.toString())
+                .retrieve().body(JsonNode::class.java)
+                ?.get("rows")
+                ?.toList()
+                ?.map {
+                    PgSettlementRow(
+                        transactionKey = it["transactionKey"].asString(),
+                        merchantPaymentId = it["merchantPaymentId"].asString(),
+                        amount = it["amount"].asLong(),
+                        type = it["type"].asString(),
+                    )
+                }
+        } catch (e: RestClientException) {
+            null
         }
 
     /** 벤더가 실제로 승인하고 취소하지 않은 금액의 합. 불변식 V4 검사에만 쓴다 (시험용 API) */

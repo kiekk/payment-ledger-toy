@@ -1,5 +1,7 @@
 package com.kiekk.ledger.api.pg
 
+import java.time.LocalDate
+
 /**
  * PG 승인 요청의 결과. "모름"을 실패와 다른 타입으로 둔다.
  * 타임아웃이나 5xx 는 PG 가 처리했는지 알 수 없으므로 실패로 다루면 안 된다.
@@ -31,6 +33,14 @@ sealed interface PgCancelResult {
     data class Unknown(val cause: String) : PgCancelResult
 }
 
+/** 정산 파일의 한 줄. [type] 은 APPROVED 또는 CANCELED 다. 하루 안에 승인되고 취소된 거래는 두 줄이다 */
+data class PgSettlementRow(
+    val transactionKey: String,
+    val merchantPaymentId: String,
+    val amount: Long,
+    val type: String,
+)
+
 interface PgClient {
     val vendor: String
 
@@ -43,4 +53,7 @@ interface PgClient {
     fun query(paymentId: Long): PgQueryResult
 
     fun cancel(transactionKey: String): PgCancelResult
+
+    /** [date] (UTC) 에 승인·취소된 건의 목록. 받지 못했으면 null 이다 */
+    fun settlement(date: LocalDate): List<PgSettlementRow>?
 }
