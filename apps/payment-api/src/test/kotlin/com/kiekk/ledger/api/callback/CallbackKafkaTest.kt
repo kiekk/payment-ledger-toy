@@ -135,6 +135,24 @@ class CallbackKafkaTest : CallbackKafkaTestSupport() {
         assertInvariantsHold()
     }
 
+    /** 재처리 도구는 없다. 포기 토픽의 콜백을 운영자가 다시 넣었을 때 소비하는 쪽이 어떻게 되는지만 본다 */
+    @Test
+    fun `포기 토픽의 콜백을 다시 처리하면 결제를 확정하고, 두 번 처리해도 결과가 같다`() {
+        val paymentId = unknownPayment(*(1..3).map { step(operation = "QUERY", onCall = it, responseFault = "SERVER_ERROR") }.toTypedArray())
+        val position = position()
+        repeat(3) { consumer.handle("A", "k", callbackBody(paymentId = paymentId), position) }
+        val dead = deadLetters().single { it.header("source") == position }
+        assertEquals(PaymentStatus.UNKNOWN, statusOf(paymentId))
+
+        // 다시 넣는 쪽이 넣고 나서 죽어 같은 콜백을 두 번 넣은 경우까지 본다.
+        val replays = listOf(position(), position())
+        replays.forEach { assertEquals(Handled.Done, consumer.handle("A", dead.key(), dead.value(), it)) }
+
+        assertEquals(PaymentStatus.APPROVED, statusOf(paymentId))
+        assertTrue(deadLetters().none { it.header("source") in replays })
+        assertInvariantsHold()
+    }
+
     @Test
     fun `콜백을 보낸 벤더가 차단 중이면 시도 횟수를 쓰지 않고 쉰다`() {
         val paymentId = unknownPayment()
