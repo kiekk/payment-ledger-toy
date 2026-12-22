@@ -53,11 +53,17 @@ class ConditionalUpdateDeduction(private val jdbc: JdbcClient) : DeductionStrate
  * FOR KEY SHARE 잠금을 건다. FOR UPDATE 는 그 잠금과 충돌해서, 원장을 먼저 넣은 두 트랜잭션이
  * 서로의 KEY SHARE 가 풀리기를 기다리는 교착 상태가 된다. 키 컬럼을 바꾸지 않으므로 NO KEY 로 충분하다.
  */
-class PessimisticLockDeduction(private val jdbc: JdbcClient) : DeductionStrategy {
+class PessimisticLockDeduction(
+    private val jdbc: JdbcClient,
+    /** 잠금 읽기에 걸린 시간(나노초)을 받는다. 다른 트랜잭션이 잠금을 쥐고 있으면 그만큼 길어진다. 측정이 쓴다 */
+    private val onLockAcquired: (Long) -> Unit = {},
+) : DeductionStrategy {
 
     override fun deduct(walletId: Long, amount: Long): DeductResult {
+        val startedAt = System.nanoTime()
         val balance = jdbc.sql("SELECT balance FROM wallet WHERE id = :id FOR NO KEY UPDATE")
             .param("id", walletId).query(Long::class.java).single()
+        onLockAcquired(System.nanoTime() - startedAt)
         if (balance < amount) return DeductResult.INSUFFICIENT_BALANCE
 
         jdbc.sql(
