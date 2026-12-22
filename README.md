@@ -119,6 +119,7 @@ flowchart LR
 | [시퀀스 다이어그램](docs/design/02-sequence-diagrams.md) | 충전, 결제, 결과 모름과 복구, 콜백, 리스 만료, 환불, 대사, 벤더 자동 전환 |
 | [클래스 다이어그램](docs/design/03-class-diagram.md) | 모듈 구조와 주요 클래스, 설계 결정과 버린 대안 |
 | [ERD](docs/design/04-erd.md) | 테이블, 제약, 인덱스, 불변식과 제약의 대응 |
+| [구조와 흐름 그림](docs/design/05-diagrams.drawio) | draw.io 7쪽: 아키텍처, 결제 흐름과 상태, 정합성, 콜백 처리, 환불, 대사, 벤더 자동 전환 |
 
 ## 기술 스택
 
