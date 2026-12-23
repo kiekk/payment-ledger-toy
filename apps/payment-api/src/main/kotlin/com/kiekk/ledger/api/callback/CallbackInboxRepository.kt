@@ -39,8 +39,44 @@ class CallbackInboxRepository(
             .param("payload", payload)
             .update() == 1
 
+    /** [insertIfAbsent] 와 같되 새로 저장한 행의 ID 를 돌려준다. 이미 있으면 null 이다 */
+    fun insertIfAbsentReturningId(pgVendor: String, pgEventId: String, pgTransactionKey: String?, payload: String): Long? =
+        jdbc.sql(
+            """
+            INSERT INTO pg_callback_inbox (pg_vendor, pg_event_id, pg_transaction_key, payload)
+            VALUES (:pgVendor, :pgEventId, :pgTransactionKey, :payload)
+            ON CONFLICT (pg_vendor, pg_event_id) DO NOTHING
+            RETURNING id
+            """.trimIndent(),
+        )
+            .param("pgVendor", pgVendor)
+            .param("pgEventId", pgEventId)
+            .param("pgTransactionKey", pgTransactionKey)
+            .param("payload", payload)
+            .query(Long::class.java)
+            .optional()
+            .orElse(null)
+
     fun claim(claimedBy: String, lease: Duration, batchSize: Int): List<ClaimedCallback> =
         queue.claim(claimedBy, lease, batchSize, MAPPER)
+
+    fun claimOne(id: Long, claimedBy: String, lease: Duration): ClaimedCallback? =
+        queue.claimOne(id, claimedBy, lease, MAPPER)
+
+    /** 다시 시도하기로 한 행이면 그때까지 남은 시간을, 아니면 null 을 돌려준다 */
+    fun retryDelayOf(id: Long): Duration? =
+        jdbc.sql(
+            """
+            SELECT GREATEST(0, ceil(extract(epoch FROM next_attempt_at - now()) * 1000))::bigint
+            FROM pg_callback_inbox
+            WHERE id = :id AND status = 'RETRY'
+            """.trimIndent(),
+        )
+            .param("id", id)
+            .query(Long::class.java)
+            .optional()
+            .map(Duration::ofMillis)
+            .orElse(null)
 
     companion object {
         private val MAPPER = RowMapper { rs, _ ->

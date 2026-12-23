@@ -97,8 +97,14 @@ ledger:
   callback:
     # PG 가 콜백을 보낼 이 서버의 주소. 비우면 콜백을 받지 않는다.
     base-url: http://localhost:${server.port}
-    # 받은 콜백을 쌓아 두는 곳: DB_QUEUE(수신함 테이블, 기본) 또는 KAFKA
+    # 받은 콜백을 쌓아 두는 곳: DB_QUEUE(수신함 테이블, 기본), KAFKA, MEMORY_QUEUE(비교용. 죽으면 큐에 있던 것을 처리하지 못한다)
     transport: DB_QUEUE
+    memory-queue:
+      # 넘치면 큐에 넣지 않고 수신함에만 남긴다.
+      capacity: 1000
+      workers: 1
+      # 종료할 때 큐에 남은 것을 비우는 시간
+      drain-timeout: 5s
     kafka:
       # 벤더마다 토픽을 따로 둔다: <prefix>.<벤더>, 포기한 콜백은 <prefix>.<벤더>.dlt
       topic-prefix: pg-callbacks
@@ -119,6 +125,8 @@ ledger:
       # 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다.
       backoff-base: 2s
       batch-size: 20
+      # 선점한 묶음을 동시에 처리하는 스레드 수
+      concurrency: 1
       # 종료할 때, 수신 신호로 시작한 처리가 끝나기를 기다리는 시간
       shutdown-wait: 20s
   reconciliation:

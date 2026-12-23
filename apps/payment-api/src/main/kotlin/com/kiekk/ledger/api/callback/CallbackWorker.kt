@@ -5,6 +5,7 @@ import com.kiekk.ledger.api.payment.PaymentApplier
 import com.kiekk.ledger.api.queue.QueueStatus
 import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.ConfigurationProperties
 import org.springframework.context.annotation.Configuration
@@ -29,6 +30,8 @@ data class CallbackWorkerProperties(
     /** 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다 */
     val backoffBase: Duration = Duration.ofSeconds(2),
     val batchSize: Int = 20,
+    /** 선점한 묶음을 동시에 처리하는 스레드 수. 1 이면 선점한 순서대로 하나씩 처리한다 */
+    val concurrency: Int = 1,
     /** 종료할 때, 신호로 시작한 처리가 끝나기를 기다리는 시간 */
     val shutdownWait: Duration = Duration.ofSeconds(20),
 )
@@ -48,6 +51,11 @@ class CallbackWorker(
     private val log = LoggerFactory.getLogger(javaClass)
     private val signalExecutor = Executors.newSingleThreadExecutor { Thread(it, "callback-signal").apply { isDaemon = true } }
     private val signaled = AtomicBoolean()
+    private val pool = if (properties.concurrency > 1) {
+        Executors.newFixedThreadPool(properties.concurrency) { Thread(it, "callback-worker").apply { isDaemon = true } }
+    } else {
+        null
+    }
 
     /** 수신 직후에 부른다. 신호가 몰려도 처리는 하나씩만 예약한다 */
     fun signal() {
@@ -59,13 +67,19 @@ class CallbackWorker(
     }
 
     /** 선점할 수 있는 만큼 선점해서 처리한다. 완료(DONE)한 수를 돌려준다 */
-    fun processOnce(): Int = claim().count { callback ->
+    fun processOnce(): Int {
+        val claimed = claim()
+        val pool = pool ?: return claimed.count(::processClaimed)
+        return claimed.map { callback -> pool.submit<Boolean> { processClaimed(callback) } }.count { it.get() }
+    }
+
+    private fun processClaimed(callback: ClaimedCallback): Boolean {
         // 종료가 시작됐으면 하던 건까지만 끝내고 나머지는 돌려놓는다. 리스가 지나기를 기다리지 않고 다른 서버가 바로 집는다.
         if (server.stopping) {
             inbox.queue.release(callback, Duration.ZERO)
-            return@count false
+            return false
         }
-        runCatching { process(callback) }
+        return runCatching { process(callback) }
             // 여기서 실패한 행은 PROCESSING 으로 남고, 리스가 지나면 다시 선점된다.
             .onFailure { log.warn("콜백 처리 실패 inboxId={} : {}", callback.id, it.toString()) }
             .getOrDefault(false)
@@ -113,12 +127,15 @@ class CallbackWorker(
         // 신호로 시작한 처리가 하던 건을 끝낼 때까지 기다린다.
         signalExecutor.shutdown()
         signalExecutor.awaitTermination(properties.shutdownWait.toMillis(), TimeUnit.MILLISECONDS)
+        pool?.shutdown()
     }
 }
 
 @Configuration(proxyBeanMethods = false)
 @EnableScheduling
 @ConditionalOnProperty("ledger.callback.worker.enabled", havingValue = "true", matchIfMissing = true)
+// 메모리 큐 방식은 수신함을 훑지 않는다. 큐에 넣은 행만 처리한다.
+@ConditionalOnExpression("'\${ledger.callback.transport:DB_QUEUE}' != 'MEMORY_QUEUE'")
 class CallbackPollingScheduler(
     private val worker: CallbackWorker,
 ) {

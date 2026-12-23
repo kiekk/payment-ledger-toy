@@ -110,6 +110,7 @@ flowchart LR
 | 7-2 | 확인 중인 결제의 정책 비교 (`WAIT`, `RETRY_OTHER_VENDOR`), 전환 횟수 측정 | 완료 · [측정 결과](docs/measurements/07-vendor-failover.md) |
 | 8 | 서버 2대, 강제 종료 시험 (종료 처리, 장애 주입 속 1만 건) | 완료 · [측정 결과](docs/measurements/08-two-servers.md) |
 | 9 | 콜백 처리를 Kafka로 바꿔 비교 (`ledger.callback.transport`) | 완료 · [측정 결과](docs/measurements/09-callback-kafka.md) |
+| 10 | 워커 수를 맞춘 재측정, 메모리 큐 방식과 강제 종료 비교 | 완료 · [측정 결과](docs/measurements/10-callback-memory-queue.md) |
 
 ## 설계 문서
 
@@ -301,6 +302,17 @@ SELECT payment_id, operation, caller, result, elapsed_ms FROM payment_attempt OR
 - 오프셋은 처리를 끝낸 뒤에 커밋한다. 처리 중에 서버가 죽으면 다른 서버가 다시 읽는다.
 
 같은 서버 2대 시험을 두 방식으로 돌린 결과와 두 방식의 차이는 [측정 09](docs/measurements/09-callback-kafka.md)에 있다. 둘 다 불변식 위반 0 이었다.
+
+### 콜백을 메모리 큐로 넘기기 (비교용)
+
+`ledger.callback.transport=MEMORY_QUEUE` 면 콜백을 수신함 테이블에 저장한 뒤, 그 행의 ID 를 프로세스 안의 큐에 넣고 전용 스레드가 꺼내 처리한다. 수신함을 주기적으로 훑지 않는다. DB 큐 방식에서 폴링을 뺀 모양이고, 무엇을 잃는지 보려고 넣었다.
+
+- 저장이 커밋된 뒤에 큐에 넣는다. 큐가 가득 차도(`memory-queue.capacity`) PG 에는 200 을 주고, 그 행은 수신함에 `PENDING` 으로 남는다.
+- PG 조회가 실패하면 간격을 두고 큐에 다시 넣는다. 이 대기도 메모리에만 있다.
+- 정상 종료에서는 큐에 남은 것을 정해진 시간(`memory-queue.drain-timeout`) 동안 비우고, 비우지 못한 수를 로그에 남긴다.
+- 강제 종료되면 큐에 있던 콜백은 수신함에 남은 채 아무도 집지 않는다. 결제는 복구가 PG 조회로 확정하므로 돈은 맞지만, 그 콜백은 처리되지 않는다.
+
+세 방식을 같은 시험으로 돌린 결과는 [측정 10](docs/measurements/10-callback-memory-queue.md)에 있다.
 
 ### 환불이 어떻게 끝나는지 보기
 

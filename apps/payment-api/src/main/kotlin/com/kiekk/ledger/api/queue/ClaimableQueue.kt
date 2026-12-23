@@ -71,6 +71,33 @@ class ClaimableQueue(
             .sortedBy { it.id }
 
     /**
+     * 행 하나를 지정해서 선점한다. 이미 끝났거나 다른 워커의 리스가 살아 있으면 null 이다.
+     * 다시 시도할 시각은 보지 않는다. 부르는 쪽이 그때까지 기다렸다가 부른다.
+     */
+    fun <T : Claimed> claimOne(id: Long, claimedBy: String, lease: Duration, mapper: RowMapper<T>): T? =
+        jdbc.sql(
+            """
+            UPDATE $table
+            SET status       = 'PROCESSING',
+                claim_token  = :claimToken,
+                claimed_by   = :claimedBy,
+                claimed_at   = now(),
+                locked_until = now() + (:leaseMs * interval '1 millisecond'),
+                attempt      = attempt + 1
+            WHERE id = :id
+              AND (status IN ('PENDING', 'RETRY') OR (status = 'PROCESSING' AND locked_until < now()))
+            RETURNING *
+            """.trimIndent(),
+        )
+            .param("claimToken", UUID.randomUUID())
+            .param("claimedBy", claimedBy)
+            .param("leaseMs", lease.toMillis())
+            .param("id", id)
+            .query(mapper)
+            .optional()
+            .orElse(null)
+
+    /**
      * 선점을 끝낸다. 아직 내 선점일 때(선점 토큰이 일치할 때)만 성공한다.
      * 리스가 지나 다른 워커가 다시 선점했으면 토큰이 바뀌어 있어서 false 다.
      */

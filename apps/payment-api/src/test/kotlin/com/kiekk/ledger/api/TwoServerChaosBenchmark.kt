@@ -60,6 +60,23 @@ class TwoServerChaosBenchmark {
     @Test
     fun `콜백을 Kafka 로 받으면서 결제와 환불 1만 건을 서버 2대로 처리한다`() = run("WAIT", kafka = true)
 
+    // 아래 둘은 처리하는 스레드 수를 Kafka 의 소비자 수(서버마다 3)에 맞춘 것이다.
+    @Test
+    fun `DB 큐의 워커를 3으로 맞추고 결제와 환불 1만 건을 서버 2대로 처리한다`() =
+        run("WAIT", name = "DB_QUEUE-3", extraArgs = listOf("--ledger.callback.worker.concurrency=3"))
+
+    @Test
+    fun `콜백을 메모리 큐로 넘기면서 결제와 환불 1만 건을 서버 2대로 처리한다`() = run(
+        "WAIT",
+        name = "MEMORY_QUEUE-3",
+        memoryQueue = true,
+        // 큐가 넘쳐서 남는 것과 죽어서 남는 것을 가르려고 큐를 넉넉히 잡는다.
+        extraArgs = listOf("--ledger.callback.transport=MEMORY_QUEUE", "--ledger.callback.memory-queue.workers=3", "--ledger.callback.memory-queue.capacity=100000"),
+    )
+
+    /** 메모리 큐로 넘길 때는 수신함에 남은 행을 아무도 집지 않는다. 다 끝났는지 볼 때 수신함을 빼고 본다 */
+    private var memoryQueue = false
+
     /** Kafka 로 받을 때의 토픽 앞부분과 소비자 그룹. 실행마다 새로 만든다 */
     private var kafkaName = ""
 
@@ -86,15 +103,21 @@ class TwoServerChaosBenchmark {
         "--spring.lifecycle.timeout-per-shutdown-phase=10s",
     )
 
-    private fun run(policy: String, kafka: Boolean = false) {
+    private fun run(
+        policy: String,
+        kafka: Boolean = false,
+        name: String = if (kafka) "KAFKA" else policy,
+        memoryQueue: Boolean = false,
+        extraArgs: List<String> = emptyList(),
+    ) {
         kafkaName = if (kafka) "chaos-${System.currentTimeMillis()}" else ""
-        val name = if (kafka) "KAFKA" else policy
+        this.memoryQueue = memoryQueue
         counts.clear()
         notes.clear()
         val pgMocks = listOf(PgMockProcess.shared, PgMockProcess.sharedB)
         pgMocks.forEach { it.reset() }
         DatabaseCleaner.truncateAll(jdbc)
-        val servers = listOf("api-1", "api-2").map { PaymentApiProcess(it, serverArgs(policy) + if (kafka) kafkaArgs() else emptyList()) }
+        val servers = listOf("api-1", "api-2").map { PaymentApiProcess(it, serverArgs(policy) + (if (kafka) kafkaArgs() else emptyList()) + extraArgs) }
         servers.forEach { it.start() }
         try {
             pgMocks.forEach {
@@ -160,6 +183,7 @@ class TwoServerChaosBenchmark {
                 notes.forEach { appendLine("- $it") }
                 appendLine("- 승인 요청부터 그 결제의 첫 콜백 조회까지(ms): ${callbackDelay()}")
                 if (kafka) appendLine("- 포기 토픽에 쌓인 콜백: ${deadLetterCount()}건")
+                appendLine("- 끝까지 처리되지 않고 수신함에 남은 콜백: ${inboxLeft()}")
                 appendLine()
                 appendLine("**밀린 양 (10초마다)**")
                 appendLine()
@@ -215,8 +239,13 @@ class TwoServerChaosBenchmark {
         servers[1].start()
 
         awaitPaid(6_500)
+        val logBefore = serverLog("api-1").length
         val took = servers[0].terminate()
         notes += "결제 6,500건째에 api-1 을 SIGTERM. ${took?.toMillis()?.let { "${it}ms 뒤에 내려감" } ?: "60초 안에 내려가지 않음"}. 내려간 직후 api-1 이 선점한 채 남긴 행 ${processingClaimedBy("api-1")}건"
+        if (memoryQueue) {
+            val left = Regex("메모리 큐에 콜백 (\\d+)건을 남기고").find(serverLog("api-1").drop(logBefore))?.groupValues?.get(1) ?: "0"
+            notes += "api-1 이 내려가면서 비우지 못했다고 남긴 콜백 ${left}건"
+        }
         Thread.sleep(3_000)
         servers[0].start()
     }
@@ -322,7 +351,14 @@ class TwoServerChaosBenchmark {
 
     private fun deadLetterCount(): Long = kafkaAdmin { admin -> endOffsets(admin, dlt = true).values.sum() }
 
-    private fun queued(): Int = kafkaLag() + QUEUES.sumOf { jdbc.sql("SELECT count(*) FROM $it WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')").query(Int::class.java).single() }
+    private fun serverLog(server: String): String = File("build/payment-api-$server.log").takeIf { it.isFile }?.readText() ?: ""
+
+    private fun inboxLeft(): String {
+        val left = rows("SELECT status, count(*) FROM pg_callback_inbox WHERE status IN ('PENDING', 'RETRY', 'PROCESSING') GROUP BY 1 ORDER BY 1")
+        return "${left.sumOf { it.second }}건" + if (left.isEmpty()) "" else left.joinToString(prefix = " (", postfix = ")") { "${it.first} ${it.second}" }
+    }
+
+    private fun queued(): Int = kafkaLag() + QUEUES.filterNot { memoryQueue && it == "pg_callback_inbox" }.sumOf { jdbc.sql("SELECT count(*) FROM $it WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')").query(Int::class.java).single() }
 
     private fun processingClaimedBy(server: String): Int =
         QUEUES.sumOf { jdbc.sql("SELECT count(*) FROM $it WHERE status = 'PROCESSING' AND claimed_by = :s").param("s", server).query(Int::class.java).single() }
