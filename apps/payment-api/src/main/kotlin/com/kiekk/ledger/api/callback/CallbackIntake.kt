@@ -2,6 +2,8 @@ package com.kiekk.ledger.api.callback
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Component
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 
 /** 받은 콜백을 쌓아 두는 곳. `ledger.callback.transport` 로 고른다 */
 enum class CallbackTransport { DB_QUEUE, KAFKA }
@@ -24,7 +26,16 @@ class DbQueueCallbackIntake(
     override fun accept(pgVendor: String, pgEventId: String, pgTransactionKey: String?, payload: String) {
         inbox.insertIfAbsent(pgVendor, pgEventId, pgTransactionKey, payload)
 
-        // 저장이 커밋된 뒤에 워커를 깨운다. 이 신호는 잃어도 된다. 폴링이 집는다.
-        worker.signal()
+        // 저장이 커밋된 뒤에 워커를 깨운다. 커밋 전에 깨우면 워커가 이 행을 보지 못하고 폴링 주기까지 밀린다.
+        // 이 신호는 잃어도 된다. 폴링이 집는다.
+        afterCommit { worker.signal() }
+    }
+
+    /** 진행 중인 트랜잭션이 있으면 그 커밋 뒤에, 없으면 바로 실행한다 */
+    private fun afterCommit(action: () -> Unit) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return action()
+        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+            override fun afterCommit() = action()
+        })
     }
 }
