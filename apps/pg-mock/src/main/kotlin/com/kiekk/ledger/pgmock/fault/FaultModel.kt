@@ -35,6 +35,24 @@ data class CallbackPlan(
     }
 }
 
+/**
+ * 콜백 재전송. 전송이 실패하면(연결 실패, 2xx 가 아닌 응답) [intervalMs] 간격으로 [maxRetries] 번까지 다시 보낸다.
+ * 다시 보내는 콜백의 eventId 는 처음과 같다. 기본값은 재전송 없음이다.
+ */
+data class CallbackRetry(
+    val maxRetries: Int = 0,
+    val intervalMs: Long = 1_000,
+) {
+    init {
+        require(maxRetries >= 0) { "maxRetries 는 0 이상이어야 한다" }
+        require(intervalMs >= 0) { "intervalMs 는 0 이상이어야 한다" }
+    }
+
+    companion object {
+        val NONE = CallbackRetry()
+    }
+}
+
 data class FaultPlan(
     val responseFault: ResponseFault = ResponseFault.NONE,
     /**

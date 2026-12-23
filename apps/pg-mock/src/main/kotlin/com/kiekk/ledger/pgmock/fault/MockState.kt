@@ -27,6 +27,9 @@ class MockState {
     @Volatile
     var settlementTamper: SettlementTamper = SettlementTamper.NONE
 
+    @Volatile
+    var callbackRetry: CallbackRetry = CallbackRetry.NONE
+
     /** null 이면 설정 파일의 값을 쓴다 */
     @Volatile
     var idempotencyTtlOverride: Duration? = null
@@ -50,6 +53,7 @@ class MockState {
         chaos = ChaosConfig.OFF
         outage = null
         settlementTamper = SettlementTamper.NONE
+        callbackRetry = CallbackRetry.NONE
         idempotencyTtlOverride = null
     }
 }

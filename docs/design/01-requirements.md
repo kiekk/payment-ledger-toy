@@ -284,6 +284,7 @@ stateDiagram-v2
 | M-6 | 결제 서버와 다른 프로세스, 다른 DB로 돈다. 결제 서버가 PG의 내부 상태를 직접 읽지 못한다 |
 | M-10 | 같은 프로그램을 설정(벤더 이름, 포트, DB)만 바꿔 여러 개 띄울 수 있다. 벤더마다 장애 설정과 장부가 따로다 |
 | M-11 | 승인 요청에서 가맹점 주문 ID를 함께 받아 장부에 남긴다. V9 검사에 쓴다 |
+| M-12 | 콜백 전송이 실패하면(연결 실패, 2xx가 아닌 응답) 설정한 횟수와 간격으로 같은 이벤트 ID를 다시 보낸다. 설정하지 않으면 한 번만 보낸다 |
 
 ### 8.2. 주입할 장애
 
@@ -377,6 +378,7 @@ stateDiagram-v2
 | DELETE | `/pg/admin/outage` | 장애 구간 해제 |
 | PUT | `/pg/admin/settlement-tamper` | 정산 파일에만 넣을 불일치 (금액 바꾸기, 빼기, 없는 건 넣기) |
 | PUT | `/pg/admin/idempotency-ttl` | 멱등 키 유효 시간 바꾸기 |
+| PUT | `/pg/admin/callback-retry` | 콜백 전송 실패 시 재전송 횟수와 간격 설정 |
 | DELETE | `/pg/admin/faults` | 장애 설정 모두 지우기 (장부는 그대로) |
 | GET | `/pg/admin/ledger` | 내부 장부 조회 (시험용) |
 

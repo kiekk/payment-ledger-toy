@@ -2,6 +2,7 @@ package com.kiekk.ledger.pgmock.admin
 
 import com.kiekk.ledger.pgmock.callback.CallbackDispatcher
 import com.kiekk.ledger.pgmock.config.PgMockProperties
+import com.kiekk.ledger.pgmock.fault.CallbackRetry
 import com.kiekk.ledger.pgmock.fault.ChaosConfig
 import com.kiekk.ledger.pgmock.fault.MockState
 import com.kiekk.ledger.pgmock.fault.OutageWindow
@@ -79,6 +80,13 @@ class PgAdminController(
     @ResponseStatus(HttpStatus.NO_CONTENT)
     fun putSettlementTamper(@RequestBody tamper: SettlementTamper) {
         state.settlementTamper = tamper
+    }
+
+    /** 콜백 전송이 실패했을 때 몇 번, 어떤 간격으로 다시 보낼지. 이후에 생기는 콜백부터 적용된다 */
+    @PutMapping("/callback-retry")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun putCallbackRetry(@RequestBody retry: CallbackRetry) {
+        state.callbackRetry = retry
     }
 
     /** 멱등 키 유효 시간 바꾸기. ttlMs 가 null 이면 설정 파일의 값으로 돌아간다 */

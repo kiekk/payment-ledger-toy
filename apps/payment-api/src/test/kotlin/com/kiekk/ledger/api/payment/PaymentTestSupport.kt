@@ -108,6 +108,14 @@ abstract class PaymentTestSupport : IntegrationTestSupport() {
             .retrieve().toBodilessEntity()
     }
 
+    /** pg-mock 이 콜백 전송에 실패했을 때 몇 번, 어떤 간격으로 다시 보낼지 정한다 */
+    fun pgCallbackRetry(maxRetries: Int, intervalMs: Long) {
+        pg.put().uri("/pg/admin/callback-retry")
+            .contentType(MediaType.APPLICATION_JSON)
+            .body(mapOf("maxRetries" to maxRetries, "intervalMs" to intervalMs))
+            .retrieve().toBodilessEntity()
+    }
+
     fun step(
         operation: String = "APPROVE",
         onCall: Int = 1,

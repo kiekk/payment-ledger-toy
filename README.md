@@ -233,6 +233,14 @@ curl 'localhost:8090/pg/v1/payments?merchantPaymentId=pay-1'
 | 콜백 지연, 순서 역전 | `"callback": { "delayMs": 5000 }` (승인 콜백을 늦추면 취소 콜백이 먼저 간다) |
 | 콜백 유실 | `"callback": { "drop": true }` |
 
+콜백 전송이 실패했을 때의 재전송은 각본이 아니라 벤더 전체 설정이다. 기본은 재전송 없음이고, 아래처럼 켜면 그 뒤에 생기는 콜백부터 실패할 때마다 같은 `eventId` 로 다시 보낸다.
+
+```bash
+# 1초 간격으로 3번까지 다시 보낸다 (첫 전송까지 모두 4번)
+curl -X PUT localhost:8090/pg/admin/callback-retry -H 'Content-Type: application/json' \
+  -d '{"maxRetries": 3, "intervalMs": 1000}'
+```
+
 확률 모드(`PUT /pg/admin/chaos`)는 각본이 없는 결제에 적용된다. 시드, 결제 ID, 호출 순번이 같으면 같은 장애가 나온다. 벤더 장애 구간(`PUT /pg/admin/outage`)은 각본과 확률 모드보다 먼저 적용된다.
 
 ### "처리됐는데 응답만 못 받은" 결제를 직접 보기

@@ -248,6 +248,7 @@ erDiagram
         varchar event_id
         varchar event_type "APPROVED, DECLINED, CANCELED"
         integer copy_no
+        integer attempt_no "1이 첫 전송, 2부터 재전송"
         varchar delivery "SENT, DROPPED, FAILED"
         timestamptz scheduled_at
         timestamptz sent_at
@@ -255,7 +256,7 @@ erDiagram
 ```
 
 - `pg_transaction`이 PG의 진실이다. 일별 정산 파일은 이 테이블에서 만들고, 불변식 V4는 이 테이블의 합과 결제 서버의 합을 비교한다.
-- `pg_callback_log`는 "보냈다고 한 콜백"의 기록이다. 유실 각본에서 실제로 보내지 않았음을 확인하는 데 쓴다.
+- `pg_callback_log`는 "보냈다고 한 콜백"의 기록이다. 유실 각본에서 실제로 보내지 않았음을 확인하는 데 쓴다. 재전송은 시도마다 한 줄씩 남는다.
 - 각본, 호출 횟수, 확률 설정, 장애 구간, 정산 불일치는 테이블이 아니라 pg-mock 프로세스의 메모리에 둔다. 시험이 끝나면 버리는 설정이고 pg-mock 은 벤더마다 한 프로세스라서 DB 에 둘 이유가 없다. pg-mock 을 다시 띄우면 지워진다.
 - 만료된 멱등 키는 `idempotency_key` 를 NULL 로 비운다. 그래서 같은 키의 다음 요청이 유니크 제약에 걸리지 않고 새 행으로 들어간다.
 
