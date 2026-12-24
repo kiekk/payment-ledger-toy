@@ -1,6 +1,7 @@
 package com.kiekk.ledger.api.callback
 
 import com.kiekk.ledger.api.ServerInstance
+import com.kiekk.ledger.api.metrics.LedgerMetrics
 import com.kiekk.ledger.api.payment.PaymentApplier
 import com.kiekk.ledger.api.queue.QueueStatus
 import jakarta.annotation.PreDestroy
@@ -47,6 +48,7 @@ class CallbackWorker(
     private val transaction: TransactionTemplate,
     private val properties: CallbackWorkerProperties,
     private val server: ServerInstance,
+    private val metrics: LedgerMetrics,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val signalExecutor = Executors.newSingleThreadExecutor { Thread(it, "callback-signal").apply { isDaemon = true } }
@@ -110,7 +112,10 @@ class CallbackWorker(
             applier.apply(resolved.paymentId, resolved.outcome)
             inbox.queue.finish(callback, QueueStatus.DONE).also { if (!it) status.setRollbackOnly() }
         }
-        if (!done) log.warn("선점 토큰 불일치로 롤백 inboxId={} (리스가 지나 다른 워커가 가져갔다)", callback.id)
+        if (!done) {
+            metrics.claimTokenMismatch(LedgerMetrics.CALLBACK)
+            log.warn("선점 토큰 불일치로 롤백 inboxId={} (리스가 지나 다른 워커가 가져갔다)", callback.id)
+        }
         return done
     }
 

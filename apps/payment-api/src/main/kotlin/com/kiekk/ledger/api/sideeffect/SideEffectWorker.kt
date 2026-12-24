@@ -1,6 +1,7 @@
 package com.kiekk.ledger.api.sideeffect
 
 import com.kiekk.ledger.api.ServerInstance
+import com.kiekk.ledger.api.metrics.LedgerMetrics
 import com.kiekk.ledger.api.payment.AttemptCaller
 import com.kiekk.ledger.api.payment.PaymentApplier
 import com.kiekk.ledger.api.payment.PaymentOutcome
@@ -48,6 +49,7 @@ class SideEffectWorker(
     private val transaction: TransactionTemplate,
     private val properties: SideEffectWorkerProperties,
     private val server: ServerInstance,
+    private val metrics: LedgerMetrics,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -98,7 +100,10 @@ class SideEffectWorker(
             applier.apply(payment.id, PaymentOutcome.Canceled(canceledKey))
             sideEffects.queue.finish(effect, QueueStatus.DONE).also { if (!it) status.setRollbackOnly() }
         }
-        if (!done) log.warn("선점 토큰 불일치로 롤백 sideEffectId={}", effect.id)
+        if (!done) {
+            metrics.claimTokenMismatch(LedgerMetrics.SIDE_EFFECT)
+            log.warn("선점 토큰 불일치로 롤백 sideEffectId={}", effect.id)
+        }
         return done
     }
 

@@ -10,6 +10,9 @@ import java.time.ZoneOffset
 
 data class RecoveryTarget(val payment: Payment, val age: Duration)
 
+/** 상태를 바꾸기 전의 상태와, 그 상태로 머문 시간 */
+data class Transitioned(val from: PaymentStatus, val stayed: Duration)
+
 @Repository
 class PaymentRepository(
     private val jdbc: JdbcClient,
@@ -65,15 +68,33 @@ class PaymentRepository(
         to: PaymentStatus,
         pgTransactionKey: String? = null,
         failureReason: String? = null,
-    ): Boolean =
+    ): Boolean = transitionFrom(id, from, to, pgTransactionKey, failureReason) != null
+
+    /**
+     * [transition] 과 같고, 바꿨으면 바꾸기 전의 상태와 그 상태로 머문 시간을 돌려준다. 바꾸지 못했으면 null 이다.
+     * 바꾸기 전의 값을 같은 문장에서 잠그고 읽으므로, 읽은 뒤에 다른 곳이 먼저 바꾸는 틈이 없다.
+     */
+    fun transitionFrom(
+        id: Long,
+        from: Set<PaymentStatus>,
+        to: PaymentStatus,
+        pgTransactionKey: String? = null,
+        failureReason: String? = null,
+    ): Transitioned? =
         jdbc.sql(
             """
-            UPDATE payment
+            WITH previous AS (
+                SELECT id, status, status_changed_at FROM payment WHERE id = :id AND status IN (:from) FOR UPDATE
+            )
+            UPDATE payment p
             SET status = :to,
-                pg_transaction_key = COALESCE(:pgTransactionKey::varchar, pg_transaction_key),
-                failure_reason = COALESCE(:failureReason::varchar, failure_reason),
+                pg_transaction_key = COALESCE(:pgTransactionKey::varchar, p.pg_transaction_key),
+                failure_reason = COALESCE(:failureReason::varchar, p.failure_reason),
                 status_changed_at = now()
-            WHERE id = :id AND status IN (:from)
+            FROM previous
+            WHERE p.id = previous.id
+            RETURNING previous.status AS previous_status,
+                      (EXTRACT(EPOCH FROM (now() - previous.status_changed_at)) * 1000)::bigint AS stayed_ms
             """.trimIndent(),
         )
             .param("to", to.name)
@@ -81,7 +102,9 @@ class PaymentRepository(
             .param("failureReason", failureReason)
             .param("id", id)
             .param("from", from.map { it.name })
-            .update() == 1
+            .query { rs, _ -> Transitioned(PaymentStatus.valueOf(rs.getString("previous_status")), Duration.ofMillis(rs.getLong("stayed_ms"))) }
+            .optional()
+            .orElse(null)
 
     /** UNKNOWN 인 결제와, [requestedGrace] 넘게 REQUESTED 로 남은 결제 */
     fun findRecoveryTargets(requestedGrace: Duration, limit: Int): List<RecoveryTarget> =

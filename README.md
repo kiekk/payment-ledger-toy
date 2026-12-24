@@ -162,6 +162,11 @@ curl localhost:8080/internal/invariants    # 불변식 검사
 curl localhost:8080/internal/vendors       # 이 서버가 판정한 벤더별 상태와 지금 가중치
 curl localhost:8090/pg/admin/ledger        # 벤더 A 의 내부 장부
 
+# 지표 (queue 는 callback, side_effect / result 는 APPROVED, FAILED, CANCELED)
+curl 'localhost:8080/actuator/metrics/ledger.queue.oldest.unfinished.age?tag=queue:callback'   # 가장 오래된 미처리 건의 나이(초)
+curl 'localhost:8080/actuator/metrics/ledger.queue.claim.token.mismatch?tag=queue:callback'    # 선점 토큰 불일치로 롤백한 수
+curl 'localhost:8080/actuator/metrics/ledger.payment.unknown.settle?tag=result:APPROVED'       # UNKNOWN 이 확정되기까지의 시간
+
 # 포인트 충전과 조회
 curl -X POST localhost:8080/api/v1/wallets/charge -H 'Content-Type: application/json' \
   -H 'X-Member-Id: 1' -H 'Idempotency-Key: charge-1' -d '{"amount":10000}'

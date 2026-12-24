@@ -145,6 +145,16 @@ class ClaimableQueue(
             .param("claimToken", claimed.claimToken)
             .update() == 1
 
+    /** 끝나지 않은(PENDING, RETRY, PROCESSING) 행 가운데 가장 오래된 것의 나이. 없으면 0 이다 */
+    fun oldestUnfinishedAge(): Duration =
+        jdbc.sql(
+            """
+            SELECT COALESCE(EXTRACT(EPOCH FROM (now() - min($orderColumn))) * 1000, 0)::bigint
+            FROM $table
+            WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')
+            """.trimIndent(),
+        ).query(Long::class.java).single().let(Duration::ofMillis)
+
     /** 일시 실패: 간격을 두 배씩 늘려 가며 다시 시도하고, 한도를 넘으면 DEAD 로 둔다 */
     fun retryOrGiveUp(claimed: Claimed, cause: String, maxAttempts: Int, backoffBase: Duration) {
         if (claimed.attempt >= maxAttempts) {

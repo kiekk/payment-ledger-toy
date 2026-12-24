@@ -41,7 +41,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,metrics
 
 ledger:
   # 이 서버의 이름. 선점 기록과 벤더 판정 기록에 남는다. 비우면 프로세스 ID 와 호스트 이름을 쓴다.

@@ -1,5 +1,7 @@
 package com.kiekk.ledger.api.payment
 
+import com.kiekk.ledger.api.callback.afterCommit
+import com.kiekk.ledger.api.metrics.LedgerMetrics
 import com.kiekk.ledger.api.sideeffect.SideEffectRepository
 import com.kiekk.ledger.api.sideeffect.SideEffectType
 import org.slf4j.LoggerFactory
@@ -18,6 +20,7 @@ class PaymentApplier(
     private val repository: PaymentRepository,
     private val points: PaymentPoints,
     private val sideEffects: SideEffectRepository,
+    private val metrics: LedgerMetrics,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -25,13 +28,13 @@ class PaymentApplier(
     @Transactional
     fun apply(paymentId: Long, outcome: PaymentOutcome): Boolean = when (outcome) {
         is PaymentOutcome.Approved -> {
-            val changed = repository.transition(paymentId, PaymentStatus.UNSETTLED, PaymentStatus.APPROVED, pgTransactionKey = outcome.pgTransactionKey)
+            val changed = settle(paymentId, PaymentStatus.APPROVED, pgTransactionKey = outcome.pgTransactionKey)
             if (changed) points.capture(find(paymentId)) else cancelIfApprovedTooLate(paymentId)
             changed
         }
 
         is PaymentOutcome.Failed -> {
-            val changed = repository.transition(paymentId, PaymentStatus.UNSETTLED, PaymentStatus.FAILED, failureReason = outcome.reason)
+            val changed = settle(paymentId, PaymentStatus.FAILED, failureReason = outcome.reason)
             if (changed) points.release(find(paymentId))
             changed
         }
@@ -43,7 +46,7 @@ class PaymentApplier(
                 true
             }
             // 승인을 적용하기도 전에 취소가 확인됐다. 승인됐다가 취소된 것이므로 확정과 환불을 함께 남긴다.
-            repository.transition(paymentId, PaymentStatus.UNSETTLED, PaymentStatus.CANCELED, pgTransactionKey = outcome.pgTransactionKey) -> {
+            settle(paymentId, PaymentStatus.CANCELED, pgTransactionKey = outcome.pgTransactionKey) -> {
                 val payment = find(paymentId)
                 points.capture(payment)
                 points.refund(payment)
@@ -54,6 +57,16 @@ class PaymentApplier(
 
         // "모름"은 아직 아무 결과도 적용되지 않은 결제에만 적는다. 이미 확정된 결제를 되돌리지 않는다. 보류는 그대로 둔다.
         PaymentOutcome.Unknown -> repository.transition(paymentId, setOf(PaymentStatus.REQUESTED), PaymentStatus.UNKNOWN)
+    }
+
+    /**
+     * 아직 확정되지 않은 결제를 [to] 로 확정한다. 바꿨으면 true 다.
+     * UNKNOWN 이던 결제면 확정까지 걸린 시간을 지표에 남긴다. 이 트랜잭션이 롤백되면 남기지 않는다.
+     */
+    private fun settle(paymentId: Long, to: PaymentStatus, pgTransactionKey: String? = null, failureReason: String? = null): Boolean {
+        val previous = repository.transitionFrom(paymentId, PaymentStatus.UNSETTLED, to, pgTransactionKey, failureReason) ?: return false
+        if (previous.from == PaymentStatus.UNKNOWN) afterCommit { metrics.unknownSettled(to, previous.stayed) }
+        return true
     }
 
     /**
