@@ -80,8 +80,12 @@ class CallbackWorker(
             return false
         }
         return runCatching { process(callback) }
-            // 여기서 실패한 행은 PROCESSING 으로 남고, 리스가 지나면 다시 선점된다.
-            .onFailure { log.warn("콜백 처리 실패 inboxId={} : {}", callback.id, it.toString()) }
+            // 예외도 일시 실패로 센다. 이 기록마저 실패하면 행은 PROCESSING 으로 남고, 리스가 지나면 다시 선점된다.
+            .recoverCatching {
+                log.warn("콜백 처리 실패 inboxId={} : {}", callback.id, it.toString())
+                retryOrGiveUp(callback, it.toString())
+            }
+            .onFailure { log.warn("콜백 실패 기록 실패 inboxId={} : {}", callback.id, it.toString()) }
             .getOrDefault(false)
     }
 

@@ -59,7 +59,12 @@ class SideEffectWorker(
             return@count false
         }
         runCatching { process(effect) }
-            .onFailure { log.warn("부수효과 실행 실패 id={} : {}", effect.id, it.toString()) }
+            // 예외도 일시 실패로 센다. 이 기록마저 실패하면 행은 PROCESSING 으로 남고, 리스가 지나면 다시 선점된다.
+            .recoverCatching {
+                log.warn("부수효과 실행 실패 id={} : {}", effect.id, it.toString())
+                retryOrGiveUp(effect, it.toString())
+            }
+            .onFailure { log.warn("부수효과 실패 기록 실패 id={} : {}", effect.id, it.toString()) }
             .getOrDefault(false)
     }
 
