@@ -117,5 +117,35 @@ object Invariants {
     )
 
     /** DB 만 보고 검사할 수 있는 불변식. V4 는 PG 의 장부가 필요해서 InvariantChecker 가 따로 검사한다 */
-    val all: List<Invariant> = listOf(V1, V2, V3, V5, V6, V7, V8)
+    val V10 = Invariant(
+        id = "V10",
+        description = "송금마다 보낸 지갑의 나간 줄과 받은 지갑의 들어온 줄이 같은 금액으로 하나씩 있다",
+        violationSql = """
+            SELECT 'transfer:' || t.id AS subject,
+                   'amount=' || t.amount || ' out_lines=' || o.n || ' in_lines=' || i.n AS detail
+            FROM wallet_transfer t
+            CROSS JOIN LATERAL (
+                SELECT count(*) AS n FROM wallet_ledger l
+                WHERE l.wallet_id = t.from_wallet_id AND l.entry_type = 'TRANSFER_OUT' AND l.ref_type = 'TRANSFER'
+                  AND l.ref_id = t.id::text AND l.balance_delta = -t.amount AND l.held_delta = 0
+            ) o
+            CROSS JOIN LATERAL (
+                SELECT count(*) AS n FROM wallet_ledger l
+                WHERE l.wallet_id = t.to_wallet_id AND l.entry_type = 'TRANSFER_IN' AND l.ref_type = 'TRANSFER'
+                  AND l.ref_id = t.id::text AND l.balance_delta = t.amount AND l.held_delta = 0
+            ) i
+            WHERE o.n <> 1 OR i.n <> 1
+            UNION ALL
+            SELECT 'ledger:' || l.id AS subject, 'no transfer for ref_id=' || l.ref_id AS detail
+            FROM wallet_ledger l
+            WHERE l.ref_type = 'TRANSFER'
+              AND NOT EXISTS (
+                  SELECT 1 FROM wallet_transfer t
+                  WHERE t.id::text = l.ref_id AND l.wallet_id IN (t.from_wallet_id, t.to_wallet_id)
+              )
+            ORDER BY subject
+        """.trimIndent(),
+    )
+
+    val all: List<Invariant> = listOf(V1, V2, V3, V5, V6, V7, V8, V10)
 }

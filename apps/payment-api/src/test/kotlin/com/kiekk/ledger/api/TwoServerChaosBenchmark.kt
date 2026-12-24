@@ -205,7 +205,7 @@ class TwoServerChaosBenchmark {
                 appendLine("## $name")
                 appendLine()
                 appendLine("- 요청을 보낸 시간 ${requestSeconds}초, 그 뒤 남은 건이 모두 끝나기까지 ${drainSeconds}초 (끝남: $drained)")
-                appendLine("- 불변식 V1~V9: ${if (invariants["passed"].asBoolean()) "위반 0" else "위반 ${violations.size}건"}")
+                appendLine("- 불변식 V1~V10: ${if (invariants["passed"].asBoolean()) "위반 0" else "위반 ${violations.size}건"}")
                 violations.take(20).forEach { appendLine("  - $it") }
                 appendLine("- 대사: 벤더 A 를 두 서버에 동시에 요청한 응답 $reconcileA, 벤더 B $reconcileB")
                 notes.forEach { appendLine("- $it") }

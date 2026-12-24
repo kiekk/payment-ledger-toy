@@ -8,6 +8,6 @@ data class Wallet(
     val version: Long,
 )
 
-enum class LedgerEntryType { CHARGE, HOLD, CAPTURE, RELEASE, REFUND }
+enum class LedgerEntryType { CHARGE, HOLD, CAPTURE, RELEASE, REFUND, TRANSFER_OUT, TRANSFER_IN }
 
-enum class LedgerRefType { PAYMENT, CHARGE_KEY }
+enum class LedgerRefType { PAYMENT, CHARGE_KEY, TRANSFER }

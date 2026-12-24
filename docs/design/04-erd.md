@@ -17,6 +17,7 @@
 ```mermaid
 erDiagram
     wallet ||--o{ wallet_ledger : "변동 기록"
+    wallet ||--o{ wallet_transfer : "보낸 송금, 받은 송금"
     payment ||--o{ payment_attempt : "PG 호출 기록"
     payment ||--o{ side_effect : "커밋 뒤 실행할 외부 호출"
     payment ||--o{ reconciliation_diff : "대사 차이"
@@ -35,11 +36,20 @@ erDiagram
     wallet_ledger {
         bigint id PK
         bigint wallet_id FK
-        varchar entry_type "CHARGE, HOLD, CAPTURE, RELEASE, REFUND"
+        varchar entry_type "CHARGE, HOLD, CAPTURE, RELEASE, REFUND, TRANSFER_OUT, TRANSFER_IN"
         bigint balance_delta
         bigint held_delta
-        varchar ref_type "PAYMENT 또는 CHARGE_KEY"
+        varchar ref_type "PAYMENT, CHARGE_KEY, TRANSFER"
         varchar ref_id
+        timestamptz created_at
+    }
+
+    wallet_transfer {
+        bigint id PK
+        bigint from_wallet_id FK
+        bigint to_wallet_id FK "CHECK from 과 다름"
+        bigint amount "CHECK > 0"
+        varchar idempotency_key "from_wallet_id 와 묶어 유니크"
         timestamptz created_at
     }
 
@@ -157,6 +167,7 @@ erDiagram
 |---|---|---|
 | `wallet` | 회원의 현재 잔액과 보류 금액 | `member_id` 유니크. `balance >= 0`, `held >= 0` CHECK |
 | `wallet_ledger` | 지갑 변동의 추가 전용 기록 | (`wallet_id`, `entry_type`, `ref_type`, `ref_id`) 유니크. UPDATE·DELETE를 하지 않는다 |
+| `wallet_transfer` | 지갑 간 송금 한 건. 원장의 나간 줄과 들어온 줄이 이 행의 `id` 를 `ref_id` 로 가진다 | (`from_wallet_id`, `idempotency_key`) 유니크. `amount > 0`, 두 지갑이 다름 CHECK. 실패한 송금은 남지 않는다 |
 | `payment` | 결제 한 건과 그 상태 | (`member_id`, `idempotency_key`) 유니크. `point_amount + card_amount > 0` CHECK. 주문당 살아 있는 결제 1건(3장의 부분 유니크 인덱스) |
 | `payment_attempt` | PG 호출 한 번이 한 줄 | 측정의 원본. 결제 상태에 영향을 주지 않는다 |
 | `pg_callback_inbox` | 받은 콜백의 원문이자 처리 대기열 | (`pg_vendor`, `pg_event_id`) 유니크. 벤더마다 이벤트 ID 체계가 다르다 |

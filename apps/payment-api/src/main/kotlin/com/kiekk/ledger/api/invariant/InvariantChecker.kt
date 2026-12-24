@@ -13,7 +13,7 @@ class InvariantChecker(
 
     fun checkAll(): InvariantReport {
         val ledgers = readLedgers()
-        return InvariantReport((Invariants.all.map(::check) + checkPgLedger(ledgers) + checkOrderApprovals(ledgers)).sortedBy { it.id })
+        return InvariantReport((Invariants.all.map(::check) + checkPgLedger(ledgers) + checkOrderApprovals(ledgers)).sortedBy { it.id.drop(1).toInt() })
     }
 
     fun check(invariant: Invariant): InvariantResult {

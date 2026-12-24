@@ -68,7 +68,35 @@ class WalletRepository(
             """.trimIndent(),
         ).param("balanceDelta", balanceDelta).param("heldDelta", heldDelta).param("id", walletId).update() == 1
 
+    /**
+     * 두 지갑을 지갑 ID 가 작은 것부터 잠근다. 어느 방향의 송금이든 잠그는 순서가 같아서 서로를 기다리며 멈추지 않는다.
+     * 원장 INSERT 가 지갑 행에 거는 잠금(FOR KEY SHARE)과 부딪히지 않도록 FOR NO KEY UPDATE 로 잠근다.
+     */
+    fun lockInIdOrder(firstId: Long, secondId: Long): List<Wallet> =
+        jdbc.sql("SELECT * FROM wallet WHERE id IN (:first, :second) ORDER BY id FOR NO KEY UPDATE")
+            .param("first", firstId).param("second", secondId).query(MAPPER).list()
+
+    /** 송금 행을 만든다. 같은 지갑의 같은 멱등 키가 이미 있으면 만들지 않고 null 을 돌려준다 */
+    fun insertTransferIfAbsent(fromWalletId: Long, toWalletId: Long, amount: Long, idempotencyKey: String): Transfer? =
+        jdbc.sql(
+            """
+            INSERT INTO wallet_transfer (from_wallet_id, to_wallet_id, amount, idempotency_key)
+            VALUES (:from, :to, :amount, :key)
+            ON CONFLICT (from_wallet_id, idempotency_key) DO NOTHING
+            RETURNING *
+            """.trimIndent(),
+        ).param("from", fromWalletId).param("to", toWalletId).param("amount", amount).param("key", idempotencyKey)
+            .query(TRANSFER_MAPPER).optional().orElse(null)
+
+    fun findTransfer(fromWalletId: Long, idempotencyKey: String): Transfer? =
+        jdbc.sql("SELECT * FROM wallet_transfer WHERE from_wallet_id = :from AND idempotency_key = :key")
+            .param("from", fromWalletId).param("key", idempotencyKey).query(TRANSFER_MAPPER).optional().orElse(null)
+
     companion object {
+        val TRANSFER_MAPPER = RowMapper { rs, _ ->
+            Transfer(rs.getLong("id"), rs.getLong("from_wallet_id"), rs.getLong("to_wallet_id"), rs.getLong("amount"))
+        }
+
         val MAPPER = RowMapper { rs, _ ->
             Wallet(
                 id = rs.getLong("id"),

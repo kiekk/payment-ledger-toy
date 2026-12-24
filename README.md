@@ -112,6 +112,7 @@ flowchart LR
 | 9 | 콜백 처리를 Kafka로 바꿔 비교 (`ledger.callback.transport`) | 완료 · [측정 결과](docs/measurements/09-callback-kafka.md) |
 | 10 | 워커 수를 맞춘 재측정, 메모리 큐 방식과 강제 종료 비교 | 완료 · [측정 결과](docs/measurements/10-callback-memory-queue.md) |
 | 11 | 부하 중에 서버를 한 대씩 내렸다 올리기(6번) | 완료 · [측정 결과](docs/measurements/11-rolling-deploy.md) |
+| 12 | 지갑 간 송금 (두 지갑을 ID 순서로 잠금, 멱등 키, 불변식 V10) | 완료 |
 
 ## 설계 문서
 
@@ -172,6 +173,10 @@ curl 'localhost:8080/actuator/metrics/ledger.payment.unknown.settle?tag=result:A
 curl -X POST localhost:8080/api/v1/wallets/charge -H 'Content-Type: application/json' \
   -H 'X-Member-Id: 1' -H 'Idempotency-Key: charge-1' -d '{"amount":10000}'
 curl localhost:8080/api/v1/wallets/me -H 'X-Member-Id: 1'
+
+# 다른 회원에게 포인트 보내기. 받는 회원도 지갑이 있어야 한다. 잔액이 모자라면 422 다
+curl -X POST localhost:8080/api/v1/wallets/transfer -H 'Content-Type: application/json' \
+  -H 'X-Member-Id: 1' -H 'Idempotency-Key: transfer-1' -d '{"toMemberId":2,"amount":3000}'
 
 # 결제와 조회. 승인·실패는 200, 확인 중이면 202 와 PENDING 이다
 # pointAmount 는 생략하면 0 이다. 잔액이 모자라면 422 이고 결제를 만들지 않는다
