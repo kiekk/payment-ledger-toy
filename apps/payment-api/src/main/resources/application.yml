@@ -124,11 +124,11 @@ ledger:
       max-attempts: 5
       # 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다.
       backoff-base: 2s
-      # 워커가 하나일 때 한 번에 선점하는 행 수. 워커가 여럿이면 쓰지 않는다.
+      # 워커가 하나일 때 한 번에 선점하는 행 수. 워커가 여럿이면 한 건씩 선점한다.
       batch-size: 20
-      # 처리하는 스레드 수. 2 이상이면 스레드마다 하나씩 선점해, 선점할 행이 없을 때까지 처리한다.
+      # 처리하는 스레드 수. 스레드는 깨어나면 선점할 행이 없을 때까지 돈다.
       concurrency: 1
-      # 종료할 때, 수신 신호로 시작한 처리가 끝나기를 기다리는 시간
+      # 종료할 때, 하던 건이 끝나기를 기다리는 시간
       shutdown-wait: 20s
   reconciliation:
     enabled: true
@@ -145,4 +145,7 @@ ledger:
       # 한도를 넘으면 DEAD 로 두고 결제는 CANCEL_REQUESTED 로 남긴다. 시스템이 임의로 되돌리지 않는다.
       max-attempts: 8
       backoff-base: 2s
+      # 아래 셋의 뜻은 콜백 워커와 같다.
       batch-size: 20
+      concurrency: 1
+      shutdown-wait: 20s

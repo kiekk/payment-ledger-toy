@@ -60,10 +60,10 @@ class TwoServerChaosBenchmark {
     @Test
     fun `콜백을 Kafka 로 받으면서 결제와 환불 1만 건을 서버 2대로 처리한다`() = run("WAIT", kafka = true)
 
-    // 아래 둘은 처리하는 스레드 수를 Kafka 의 소비자 수(서버마다 3)에 맞춘 것이다.
+    // 아래 둘은 처리하는 스레드 수를 Kafka 의 소비자 수(서버마다 3)에 맞춘 것이다. DB 큐는 부수효과 워커도 3으로 맞춘다.
     @Test
     fun `DB 큐의 워커를 3으로 맞추고 결제와 환불 1만 건을 서버 2대로 처리한다`() =
-        run("WAIT", name = "DB_QUEUE-3", extraArgs = listOf("--ledger.callback.worker.concurrency=3", "--logging.level.com.kiekk.ledger.api.callback.CallbackWorker=DEBUG"))
+        run("WAIT", name = "DB_QUEUE-3", extraArgs = listOf("--ledger.callback.worker.concurrency=3", "--ledger.side-effect.worker.concurrency=3", "--logging.level.com.kiekk.ledger.api.callback.CallbackWorker=DEBUG"))
 
     @Test
     fun `콜백을 메모리 큐로 넘기면서 결제와 환불 1만 건을 서버 2대로 처리한다`() = run(

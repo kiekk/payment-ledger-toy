@@ -10,7 +10,9 @@ import com.kiekk.ledger.api.payment.PgCallRecorder
 import com.kiekk.ledger.api.pg.PgCancelResult
 import com.kiekk.ledger.api.pg.PgQueryResult
 import com.kiekk.ledger.api.pg.VendorHealth
+import com.kiekk.ledger.api.queue.QueueDrainers
 import com.kiekk.ledger.api.queue.QueueStatus
+import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.ConfigurationProperties
@@ -29,7 +31,12 @@ data class SideEffectWorkerProperties(
     /** 이만큼 시도하고도 PG 취소가 안 되면 DEAD 로 둔다. 결제는 CANCEL_REQUESTED 로 남는다 */
     val maxAttempts: Int = 8,
     val backoffBase: Duration = Duration.ofSeconds(2),
+    /** 워커가 하나일 때 한 번에 선점하는 행 수. 워커가 여럿이면 한 건씩 선점한다 */
     val batchSize: Int = 20,
+    /** 처리하는 스레드 수. 스레드는 깨어나면 선점할 행이 없을 때까지 돈다 */
+    val concurrency: Int = 1,
+    /** 종료할 때, 하던 건이 끝나기를 기다리는 시간 */
+    val shutdownWait: Duration = Duration.ofSeconds(20),
 )
 
 /**
@@ -53,14 +60,34 @@ class SideEffectWorker(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
-    /** 선점할 수 있는 만큼 선점해서 실행한다. 완료(DONE)한 수를 돌려준다 */
-    fun processOnce(): Int = claim().count { effect ->
+    private val drainers = QueueDrainers("side-effect-worker", properties.concurrency, ::drain)
+
+    /** 주기마다 부른다. 쉬고 있는 스레드를 깨우고 바로 돌아온다 */
+    fun wake() {
+        if (!server.stopping) drainers.wake()
+    }
+
+    /** 선점할 행이 없을 때까지 실행하고 완료(DONE)한 수를 돌려준다. 끝날 때까지 기다린다 */
+    fun processOnce(): Int = drainers.drainAndWait()
+
+    /** 워커가 하나면 한 묶음씩, 여럿이면 한 건씩 선점한다. 이유는 콜백 워커와 같다 */
+    private fun drain(): Int {
+        val limit = if (properties.concurrency == 1) properties.batchSize else 1
+        var done = 0
+        while (true) {
+            val claimed = claim(limit)
+            if (claimed.isEmpty()) return done
+            done += claimed.count(::processClaimed)
+        }
+    }
+
+    private fun processClaimed(effect: ClaimedSideEffect): Boolean {
         // 종료가 시작됐으면 하던 건까지만 끝내고 나머지는 돌려놓는다.
         if (server.stopping) {
             sideEffects.queue.release(effect, Duration.ZERO)
-            return@count false
+            return false
         }
-        runCatching { process(effect) }
+        return runCatching { process(effect) }
             // 예외도 일시 실패로 센다. 이 기록마저 실패하면 행은 PROCESSING 으로 남고, 리스가 지나면 다시 선점된다.
             .recoverCatching {
                 log.warn("부수효과 실행 실패 id={} : {}", effect.id, it.toString())
@@ -70,8 +97,13 @@ class SideEffectWorker(
             .getOrDefault(false)
     }
 
-    fun claim(): List<ClaimedSideEffect> =
-        if (server.stopping) emptyList() else sideEffects.claim(server.id, properties.lease, properties.batchSize)
+    @PreDestroy
+    fun shutdown() {
+        drainers.shutdown(properties.shutdownWait)
+    }
+
+    fun claim(limit: Int = properties.batchSize): List<ClaimedSideEffect> =
+        if (server.stopping) emptyList() else sideEffects.claim(server.id, properties.lease, limit)
 
     fun process(effect: ClaimedSideEffect): Boolean {
         val payment = payments.findById(effect.paymentId) ?: return fail(effect, "PAYMENT_NOT_FOUND")
@@ -126,6 +158,6 @@ class SideEffectPollingScheduler(
 ) {
     @Scheduled(fixedDelayString = "\${ledger.side-effect.worker.poll-interval:2s}")
     fun run() {
-        worker.processOnce()
+        worker.wake()
     }
 }

@@ -3,6 +3,7 @@ package com.kiekk.ledger.api.callback
 import com.kiekk.ledger.api.ServerInstance
 import com.kiekk.ledger.api.metrics.LedgerMetrics
 import com.kiekk.ledger.api.payment.PaymentApplier
+import com.kiekk.ledger.api.queue.QueueDrainers
 import com.kiekk.ledger.api.queue.QueueStatus
 import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
@@ -15,10 +16,6 @@ import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.Duration
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 @ConfigurationProperties("ledger.callback.worker")
 data class CallbackWorkerProperties(
@@ -31,11 +28,11 @@ data class CallbackWorkerProperties(
     val maxAttempts: Int = 5,
     /** 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다 */
     val backoffBase: Duration = Duration.ofSeconds(2),
-    /** 워커가 하나일 때 한 번에 선점하는 행 수. 워커가 여럿이면 쓰지 않는다 */
+    /** 워커가 하나일 때 한 번에 선점하는 행 수. 워커가 여럿이면 한 건씩 선점한다 */
     val batchSize: Int = 20,
-    /** 처리하는 스레드 수. 1 이면 한 묶음을 선점해 순서대로 처리하고, 2 이상이면 스레드마다 하나씩 선점해 처리한다 */
+    /** 처리하는 스레드 수. 스레드는 깨어나면 선점할 행이 없을 때까지 돈다 */
     val concurrency: Int = 1,
-    /** 종료할 때, 신호로 시작한 처리가 끝나기를 기다리는 시간 */
+    /** 종료할 때, 하던 건이 끝나기를 기다리는 시간 */
     val shutdownWait: Duration = Duration.ofSeconds(20),
 )
 
@@ -53,75 +50,30 @@ class CallbackWorker(
     private val metrics: LedgerMetrics,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
-    private val signalExecutor = Executors.newSingleThreadExecutor { Thread(it, "callback-signal").apply { isDaemon = true } }
-    private val signaled = AtomicBoolean()
-    private val pool = if (properties.concurrency > 1) {
-        Executors.newFixedThreadPool(properties.concurrency) { Thread(it, "callback-worker").apply { isDaemon = true } }
-    } else {
-        null
-    }
+    private val drainers = QueueDrainers("callback-worker", properties.concurrency, ::drain)
 
-    /** 지금 돌고 있는 [drain] 수. 워커가 여럿일 때만 쓴다 */
-    private val draining = AtomicInteger()
-
-    /**
-     * 수신 직후에 부른다.
-     * 워커가 하나면 신호가 몰려도 처리는 하나씩만 예약한다.
-     * 워커가 여럿이면 쉬고 있는 스레드를 모두 깨운다. 깨어난 스레드는 선점할 행이 없을 때까지 돈다.
-     */
+    /** 수신 직후와 주기마다 부른다. 쉬고 있는 스레드를 깨우고 바로 돌아온다. 깨어난 스레드는 선점할 행이 없을 때까지 돈다 */
     fun signal() {
         if (!properties.enabled || server.stopping) return
-        val pool = pool
-        if (pool == null) {
-            if (!signaled.compareAndSet(false, true)) return
-            signalExecutor.execute {
-                signaled.set(false)
-                runCatching { processOnce() }.onFailure { log.warn("콜백 처리 실패(신호) : {}", it.toString()) }
-            }
-            return
-        }
-        while (true) {
-            val running = draining.get()
-            if (running >= properties.concurrency) return
-            if (!draining.compareAndSet(running, running + 1)) continue
-            pool.execute {
-                // 선점할 행이 없다고 보고 내려가는 사이에 들어온 행은 다음 신호나 폴링이 집는다.
-                try {
-                    runCatching { drain() }.onFailure { log.warn("콜백 처리 실패(신호) : {}", it.toString()) }
-                } finally {
-                    draining.decrementAndGet()
-                }
-            }
-        }
+        drainers.wake()
     }
 
-    /** 주기마다 부른다. 워커가 여럿이면 신호와 같은 길로 보내서, 다 비울 때까지 도는 동안 주기 작업 스레드를 잡아 두지 않는다 */
-    fun poll() {
-        if (pool == null) processOnce() else signal()
-    }
+    /** 선점할 행이 없을 때까지 처리하고 완료(DONE)한 수를 돌려준다. 끝날 때까지 기다린다 */
+    fun processOnce(): Int = drainers.drainAndWait()
 
     /**
-     * 선점해서 처리하고 완료(DONE)한 수를 돌려준다.
-     * 워커가 하나면 한 묶음을 선점해 순서대로 처리한다.
-     * 워커가 여럿이면 스레드마다 [drain] 을 돌리고 모두 끝나기를 기다린다.
-     */
-    fun processOnce(): Int {
-        val pool = pool ?: return Timing().run {
-            claim { claim() }.count { item { processClaimed(it) } }.also { log() }
-        }
-        return List(properties.concurrency) { pool.submit<Int> { drain() } }.sumOf { it.get() }
-    }
-
-    /**
-     * 선점할 행이 없을 때까지 하나씩 선점해 처리한다.
-     * 묶음으로 선점해 나눠 주면 느린 한 건이 끝날 때까지 나머지 스레드가 다음 묶음을 집지 못하고 논다.
+     * 선점할 행이 없을 때까지 선점해 처리한다.
+     * 워커가 하나면 한 묶음씩 선점해 순서대로 처리한다.
+     * 워커가 여럿이면 한 건씩 선점한다. 묶음으로 선점하면 느린 한 건 뒤에 선점해 둔 행들이 다른 스레드가 놀아도 기다린다.
      */
     private fun drain(): Int {
+        val limit = if (properties.concurrency == 1) properties.batchSize else 1
         val timing = Timing()
         var done = 0
         while (true) {
-            val callback = timing.claim { claim(1) }.firstOrNull() ?: break
-            if (timing.item { processClaimed(callback) }) done++
+            val claimed = timing.claim { claim(limit) }
+            if (claimed.isEmpty()) break
+            done += claimed.count { timing.item { processClaimed(it) } }
         }
         timing.log()
         return done
@@ -218,11 +170,7 @@ class CallbackWorker(
 
     @PreDestroy
     fun shutdown() {
-        // 신호로 시작한 처리가 하던 건을 끝낼 때까지 기다린다.
-        signalExecutor.shutdown()
-        signalExecutor.awaitTermination(properties.shutdownWait.toMillis(), TimeUnit.MILLISECONDS)
-        pool?.shutdown()
-        pool?.awaitTermination(properties.shutdownWait.toMillis(), TimeUnit.MILLISECONDS)
+        drainers.shutdown(properties.shutdownWait)
     }
 }
 
@@ -237,6 +185,6 @@ class CallbackPollingScheduler(
     /** 신호를 잃었거나, 다시 시도할 때가 됐거나, 리스가 지난 행을 집는다 */
     @Scheduled(fixedDelayString = "\${ledger.callback.worker.poll-interval:5s}")
     fun run() {
-        worker.poll()
+        worker.signal()
     }
 }
