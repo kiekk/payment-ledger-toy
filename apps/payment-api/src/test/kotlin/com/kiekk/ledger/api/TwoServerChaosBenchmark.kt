@@ -74,6 +74,16 @@ class TwoServerChaosBenchmark {
         extraArgs = listOf("--ledger.callback.transport=MEMORY_QUEUE", "--ledger.callback.memory-queue.workers=3", "--ledger.callback.memory-queue.capacity=100000"),
     )
 
+    // 롤링 배포: 벤더 장애와 강제 종료 없이, 두 서버를 번갈아 정상 종료하고 다시 띄우기를 되풀이한다.
+    @Test
+    fun `부하 중에 서버를 한 대씩 내렸다 올리기를 6번 반복한다`() = run("WAIT", name = "ROLLING", rolling = true)
+
+    private var rolling = false
+
+    /** 내려간 서버의 카운터는 사라지므로, 내리기 직전에 읽어 여기에 더해 둔다 */
+    private val tokenMismatches = AtomicInteger()
+    private val oldestAgeMax = ConcurrentHashMap<String, Double>()
+
     /** 메모리 큐로 넘길 때는 수신함에 남은 행을 아무도 집지 않는다. 다 끝났는지 볼 때 수신함을 빼고 본다 */
     private var memoryQueue = false
 
@@ -108,8 +118,12 @@ class TwoServerChaosBenchmark {
         kafka: Boolean = false,
         name: String = if (kafka) "KAFKA" else policy,
         memoryQueue: Boolean = false,
+        rolling: Boolean = false,
         extraArgs: List<String> = emptyList(),
     ) {
+        this.rolling = rolling
+        tokenMismatches.set(0)
+        oldestAgeMax.clear()
         kafkaName = if (kafka) "chaos-${System.currentTimeMillis()}" else ""
         this.memoryQueue = memoryQueue
         counts.clear()
@@ -138,6 +152,18 @@ class TwoServerChaosBenchmark {
                         Thread.sleep(10_000)
                         val unsent = pgMocks.map { json.readTree(send("GET", "${it.baseUrl}/pg/admin/callbacks/pending").second)["pending"].asInt() }
                         backlog += "| t+%03ds | %d / %d | %d | %d |".format(secondsSince(startedAt), unsent[0], unsent[1], queued(), unsettled())
+                    }
+                }
+            }
+            // 가장 오래된 미처리 건의 나이를 1초마다 읽어 최댓값을 남긴다. 응답하는 서버 아무 데서나 읽는다(DB 기준이라 같다).
+            val ageSampler = thread(isDaemon = true) {
+                runCatching {
+                    while (true) {
+                        Thread.sleep(1_000)
+                        METRIC_QUEUES.forEach { queue ->
+                            servers.firstNotNullOfOrNull { metric(it, "ledger.queue.oldest.unfinished.age", queue) }
+                                ?.let { age -> oldestAgeMax.merge(queue, age, ::maxOf) }
+                        }
                     }
                 }
             }
@@ -170,6 +196,8 @@ class TwoServerChaosBenchmark {
             drain(pgMocks, Duration.ofSeconds(60))
 
             sampler.interrupt()
+            ageSampler.interrupt()
+            servers.forEach { addTokenMismatches(it) }
             val invariants = json.readTree(send("GET", "${servers[0].baseUrl}/internal/invariants").second)
             val violations = invariants["results"].flatMap { it["violations"].toList() }.map { "${it["invariantId"].asString()} ${it["subject"].asString()} ${it["detail"].asString()}" }
 
@@ -182,6 +210,9 @@ class TwoServerChaosBenchmark {
                 appendLine("- 대사: 벤더 A 를 두 서버에 동시에 요청한 응답 $reconcileA, 벤더 B $reconcileB")
                 notes.forEach { appendLine("- $it") }
                 appendLine("- 승인 요청부터 그 결제의 첫 콜백 조회까지(ms): ${callbackDelay()}")
+                appendLine("- 끝내 5xx 로 끝난 요청: ${counts.filterKeys { key -> key.substringAfterLast(' ').toIntOrNull()?.let { it >= 500 } == true }.values.sumOf { it.get() }}건")
+                appendLine("- 선점 토큰 불일치로 롤백한 수(두 서버, 다시 띄우기 전 값 포함): ${tokenMismatches.get()}")
+                appendLine("- 가장 오래된 미처리 건의 나이 최댓값(초, 1초마다 읽음): ${METRIC_QUEUES.joinToString { "$it ${"%.1f".format(oldestAgeMax[it] ?: 0.0)}" }}")
                 if (kafka) appendLine("- 포기 토픽에 쌓인 콜백: ${deadLetterCount()}건")
                 appendLine("- 끝까지 처리되지 않고 수신함에 남은 콜백: ${inboxLeft()}")
                 appendLine()
@@ -224,6 +255,23 @@ class TwoServerChaosBenchmark {
     /** 부하 중에 벤더 장애, 서버 강제 종료, 서버 정상 종료를 차례로 일으킨다 */
     private fun disturb(servers: List<PaymentApiProcess>, paid: AtomicInteger, policy: String) {
         fun awaitPaid(n: Int) { while (paid.get() < n) Thread.sleep(50) }
+
+        if (rolling) {
+            repeat(6) { round ->
+                awaitPaid(1_000 * (round + 1))
+                val server = servers[round % 2]
+                val name = "api-${round % 2 + 1}"
+                addTokenMismatches(server)
+                val took = server.terminate()
+                notes += "결제 ${1_000 * (round + 1)}건째에 $name 을 SIGTERM. ${took?.toMillis()?.let { "${it}ms 뒤에 내려감" } ?: "60초 안에 내려가지 않음"}. " +
+                    "내려간 직후 $name 이 선점한 채 남긴 행 ${processingClaimedBy(name)}건, 확정 못 한 결제 ${unsettled()}건"
+                Thread.sleep(3_000)
+                val startedAt = System.nanoTime()
+                server.start()
+                notes += "$name 을 다시 띄우는 데 ${(System.nanoTime() - startedAt) / 1_000_000}ms"
+            }
+            return
+        }
 
         awaitPaid(2_000)
         send("PUT", "${PgMockProcess.shared.baseUrl}/pg/admin/outage", """{"startsAt":"${Instant.now()}","endsAt":"${Instant.now().plusSeconds(12)}","fault":"SERVER_ERROR"}""")
@@ -351,6 +399,16 @@ class TwoServerChaosBenchmark {
 
     private fun deadLetterCount(): Long = kafkaAdmin { admin -> endOffsets(admin, dlt = true).values.sum() }
 
+    /** actuator 지표 값 하나. 서버가 응답하지 않으면 null 이다 */
+    private fun metric(server: PaymentApiProcess, name: String, queue: String): Double? = runCatching {
+        val (status, body) = send("GET", "${server.baseUrl}/actuator/metrics/$name?tag=queue:$queue")
+        if (status == 200) json.readTree(body)["measurements"][0]["value"].asDouble() else null
+    }.getOrNull()
+
+    private fun addTokenMismatches(server: PaymentApiProcess) {
+        METRIC_QUEUES.forEach { queue -> metric(server, "ledger.queue.claim.token.mismatch", queue)?.let { tokenMismatches.addAndGet(it.toInt()) } }
+    }
+
     private fun serverLog(server: String): String = File("build/payment-api-$server.log").takeIf { it.isFile }?.readText() ?: ""
 
     private fun inboxLeft(): String {
@@ -381,6 +439,7 @@ class TwoServerChaosBenchmark {
         const val PAYMENTS = 8_000
         const val MEMBERS = 50
         val QUEUES = listOf("pg_callback_inbox", "side_effect")
+        val METRIC_QUEUES = listOf("callback", "side_effect")
 
         private val postgres by lazy { PostgreSQLContainer(DockerImageName.parse(POSTGRES_IMAGE)).apply { start() } }
         private val jdbc by lazy { JdbcClient.create(DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password)) }

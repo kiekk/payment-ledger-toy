@@ -111,6 +111,7 @@ flowchart LR
 | 8 | 서버 2대, 강제 종료 시험 (종료 처리, 장애 주입 속 1만 건) | 완료 · [측정 결과](docs/measurements/08-two-servers.md) |
 | 9 | 콜백 처리를 Kafka로 바꿔 비교 (`ledger.callback.transport`) | 완료 · [측정 결과](docs/measurements/09-callback-kafka.md) |
 | 10 | 워커 수를 맞춘 재측정, 메모리 큐 방식과 강제 종료 비교 | 완료 · [측정 결과](docs/measurements/10-callback-memory-queue.md) |
+| 11 | 부하 중에 서버를 한 대씩 내렸다 올리기(6번) | 완료 · [측정 결과](docs/measurements/11-rolling-deploy.md) |
 
 ## 설계 문서
 
