@@ -22,6 +22,9 @@ data class PaymentCommand(
 /** 같은 주문에 진행 중이거나 승인된 결제가 이미 있다 */
 class OrderAlreadyHasPaymentException(orderId: String) : RuntimeException("주문 $orderId 에 이미 결제가 있다")
 
+/** 같은 멱등 키를 내용이 다른 요청에 다시 썼다 */
+class IdempotencyKeyReusedException : RuntimeException("같은 멱등 키로 내용이 다른 요청이 왔다")
+
 class InsufficientBalanceException : RuntimeException("포인트 잔액이 모자란다")
 
 /** 모든 벤더가 차단 중이라 새 결제를 받을 수 없다 */
@@ -54,18 +57,18 @@ class PaymentService(
         // 벤더는 결제 행을 만들 때 정하고 그 뒤로 바꾸지 않는다. 조회, 취소, 콜백, 대사가 모두 이 벤더로만 간다.
         val vendor = router.pick()
             // 받을 벤더가 없으면 결제 행도 포인트 보류도 만들지 않는다. 이미 만든 결제의 반복 요청이면 그 결제를 돌려준다.
-            ?: return repository.findByIdempotencyKey(command.memberId, command.idempotencyKey) ?: throw NoVendorAvailableException()
+            ?: return existing(command) ?: throw NoVendorAvailableException()
 
         val created = try {
             create(command, vendor)
         } catch (e: DuplicateKeyException) {
             // 같은 멱등 키의 요청이 동시에 오면 멱등 키 유니크보다 주문 유니크 인덱스에 먼저 걸릴 수 있다.
             // 그때는 주문 충돌이 아니라 같은 요청의 반복이다.
-            repository.findByIdempotencyKey(command.memberId, command.idempotencyKey)?.let { return it }
+            existing(command)?.let { return it }
             retryOnOtherVendor(command, vendor) ?: throw OrderAlreadyHasPaymentException(command.orderId)
         }
         // 같은 멱등 키의 요청이 이미 결제를 만들었다. PG 를 다시 부르지 않고 그 결제를 돌려준다.
-            ?: return checkNotNull(repository.findByIdempotencyKey(command.memberId, command.idempotencyKey))
+            ?: return checkNotNull(existing(command))
 
         if (created.cardAmount > 0) {
             val outcome = when (val result = pgCalls.approve(created, AttemptCaller.REQUEST)) {
@@ -79,6 +82,16 @@ class PaymentService(
         // 콜백이나 복구가 먼저 확정했을 수도 있으므로 적용한 값이 아니라 현재 상태를 돌려준다.
         return checkNotNull(repository.findById(created.id))
     }
+
+    /**
+     * 같은 멱등 키로 이미 만든 결제. 없으면 null 이다.
+     * 주문이나 금액이 다르면 같은 요청의 반복이 아니다. 처음 결과를 돌려주면 다른 요청이 성공한 것처럼 보이므로 거절한다.
+     */
+    private fun existing(command: PaymentCommand): Payment? =
+        repository.findByIdempotencyKey(command.memberId, command.idempotencyKey)?.also {
+            val same = it.orderId == command.orderId && it.cardAmount == command.cardAmount && it.pointAmount == command.pointAmount
+            if (!same) throw IdempotencyKeyReusedException()
+        }
 
     /** 결제 행을 만들고 포인트를 보류한다. 같은 멱등 키의 결제가 이미 있으면 null 이다 */
     private fun create(command: PaymentCommand, vendor: String): Payment? {

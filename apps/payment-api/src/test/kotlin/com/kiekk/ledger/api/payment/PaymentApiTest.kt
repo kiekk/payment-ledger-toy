@@ -4,6 +4,7 @@ import com.kiekk.ledger.testing.runConcurrently
 import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.http.HttpStatus
+import org.springframework.http.HttpStatusCode
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -185,6 +186,42 @@ class PaymentApiTest : PaymentTestSupport() {
         assertEquals("FAILED", failed.paymentStatus)
         assertEquals("APPROVED", retried.paymentStatus)
         assertNotEquals(failed.paymentId, retried.paymentId)
+        assertInvariantsHold()
+    }
+
+    /** P-2 */
+    @Test
+    fun `같은 멱등 키로 주문이나 금액이 다른 요청을 보내면 422 이고 아무것도 새로 생기지 않는다`() {
+        charge(10_000)
+        val first = pay(orderId = "order-1", cardAmount = 7_000, pointAmount = 500, idempotencyKey = "key-1")
+        val walletBefore = wallet()
+
+        val otherOrder = pay(orderId = "order-2", cardAmount = 7_000, pointAmount = 500, idempotencyKey = "key-1")
+        val otherCard = pay(orderId = "order-1", cardAmount = 7_001, pointAmount = 500, idempotencyKey = "key-1")
+        val otherPoint = pay(orderId = "order-1", cardAmount = 7_000, pointAmount = 501, idempotencyKey = "key-1")
+
+        assertEquals(List(3) { HttpStatusCode.valueOf(422) }, listOf(otherOrder, otherCard, otherPoint).map { it.status })
+        assertEquals(1L, jdbc.sql("SELECT count(*) FROM payment").query(Long::class.java).single())
+        assertEquals(1, pgTransactionCount())
+        assertEquals(1, attempts().size)
+        assertEquals(walletBefore, wallet())
+        // 같은 내용이면 여전히 처음 결제를 돌려준다.
+        assertEquals(first.body, pay(orderId = "order-1", cardAmount = 7_000, pointAmount = 500, idempotencyKey = "key-1").body)
+        assertInvariantsHold()
+    }
+
+    /** P-2 */
+    @Test
+    fun `같은 멱등 키로 금액이 다른 요청이 동시에 오면 결제는 1건이고 진 쪽은 422 다`() {
+        pgScenario(1, step(responseDelayMs = 300))
+        pgScenario(2, step(responseDelayMs = 300))
+
+        val results = runConcurrently(2) { index -> pay(cardAmount = 7_000L + index, idempotencyKey = "key-1") }
+            .map { it.getOrThrow() }
+
+        assertEquals(setOf(200, 422), results.map { it.status.value() }.toSet())
+        assertEquals(1L, jdbc.sql("SELECT count(*) FROM payment").query(Long::class.java).single())
+        assertEquals(1, pgTransactionCount())
         assertInvariantsHold()
     }
 

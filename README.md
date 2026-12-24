@@ -169,6 +169,7 @@ curl localhost:8080/api/v1/wallets/me -H 'X-Member-Id: 1'
 
 # 결제와 조회. 승인·실패는 200, 확인 중이면 202 와 PENDING 이다
 # pointAmount 는 생략하면 0 이다. 잔액이 모자라면 422 이고 결제를 만들지 않는다
+# 같은 Idempotency-Key 로 다시 보내면 같은 결제를 돌려준다. 같은 키인데 주문이나 금액이 다르면 422 다
 curl -X POST localhost:8080/api/v1/payments -H 'Content-Type: application/json' \
   -H 'X-Member-Id: 1' -H 'Idempotency-Key: pay-key-1' \
   -d '{"orderId":"order-1","cardAmount":7000,"pointAmount":3000}'

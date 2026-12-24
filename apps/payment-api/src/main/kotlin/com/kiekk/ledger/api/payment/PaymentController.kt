@@ -49,6 +49,8 @@ class PaymentController(
             service.request(PaymentCommand(memberId, idempotencyKey, request.orderId, request.cardAmount, request.pointAmount))
         } catch (e: OrderAlreadyHasPaymentException) {
             throw ResponseStatusException(HttpStatus.CONFLICT, e.message)
+        } catch (e: IdempotencyKeyReusedException) {
+            throw ResponseStatusException(HttpStatusCode.valueOf(422), e.message)
         } catch (e: InsufficientBalanceException) {
             throw ResponseStatusException(HttpStatusCode.valueOf(422), e.message)
         } catch (e: NoVendorAvailableException) {
