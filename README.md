@@ -113,6 +113,7 @@ flowchart LR
 | 10 | 워커 수를 맞춘 재측정, 메모리 큐 방식과 강제 종료 비교 | 완료 · [측정 결과](docs/measurements/10-callback-memory-queue.md) |
 | 11 | 부하 중에 서버를 한 대씩 내렸다 올리기(6번) | 완료 · [측정 결과](docs/measurements/11-rolling-deploy.md) |
 | 12 | 지갑 간 송금 (두 지갑을 ID 순서로 잠금, 멱등 키, 불변식 V10) | 완료 |
+| 13 | 워커가 여럿인 DB 큐가 밀리던 원인 확인과 수정 (스레드마다 한 건씩 선점) | 완료 · [측정 결과](docs/measurements/12-callback-worker-claim.md) |
 
 ## 설계 문서
 

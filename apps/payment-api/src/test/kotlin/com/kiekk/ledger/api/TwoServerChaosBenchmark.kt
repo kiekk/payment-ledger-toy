@@ -63,7 +63,7 @@ class TwoServerChaosBenchmark {
     // 아래 둘은 처리하는 스레드 수를 Kafka 의 소비자 수(서버마다 3)에 맞춘 것이다.
     @Test
     fun `DB 큐의 워커를 3으로 맞추고 결제와 환불 1만 건을 서버 2대로 처리한다`() =
-        run("WAIT", name = "DB_QUEUE-3", extraArgs = listOf("--ledger.callback.worker.concurrency=3"))
+        run("WAIT", name = "DB_QUEUE-3", extraArgs = listOf("--ledger.callback.worker.concurrency=3", "--logging.level.com.kiekk.ledger.api.callback.CallbackWorker=DEBUG"))
 
     @Test
     fun `콜백을 메모리 큐로 넘기면서 결제와 환불 1만 건을 서버 2대로 처리한다`() = run(
@@ -131,6 +131,7 @@ class TwoServerChaosBenchmark {
         val pgMocks = listOf(PgMockProcess.shared, PgMockProcess.sharedB)
         pgMocks.forEach { it.reset() }
         DatabaseCleaner.truncateAll(jdbc)
+        val logOffsets = listOf("api-1", "api-2").associateWith { serverLog(it).length }
         val servers = listOf("api-1", "api-2").map { PaymentApiProcess(it, serverArgs(policy) + (if (kafka) kafkaArgs() else emptyList()) + extraArgs) }
         servers.forEach { it.start() }
         try {
@@ -213,6 +214,7 @@ class TwoServerChaosBenchmark {
                 appendLine("- 끝내 5xx 로 끝난 요청: ${counts.filterKeys { key -> key.substringAfterLast(' ').toIntOrNull()?.let { it >= 500 } == true }.values.sumOf { it.get() }}건")
                 appendLine("- 선점 토큰 불일치로 롤백한 수(두 서버, 다시 띄우기 전 값 포함): ${tokenMismatches.get()}")
                 appendLine("- 가장 오래된 미처리 건의 나이 최댓값(초, 1초마다 읽음): ${METRIC_QUEUES.joinToString { "$it ${"%.1f".format(oldestAgeMax[it] ?: 0.0)}" }}")
+                workerSummary(logOffsets)?.let { appendLine("- 콜백 워커(두 서버의 로그): $it") }
                 if (kafka) appendLine("- 포기 토픽에 쌓인 콜백: ${deadLetterCount()}건")
                 appendLine("- 끝까지 처리되지 않고 수신함에 남은 콜백: ${inboxLeft()}")
                 appendLine()
@@ -407,6 +409,21 @@ class TwoServerChaosBenchmark {
 
     private fun addTokenMismatches(server: PaymentApiProcess) {
         METRIC_QUEUES.forEach { queue -> metric(server, "ledger.queue.claim.token.mismatch", queue)?.let { tokenMismatches.addAndGet(it.toInt()) } }
+    }
+
+    /**
+     * 워커가 DEBUG 로 남긴 처리 기록(스레드 하나가 한 번 돈 것마다 한 줄)을 모은다. 기록이 없으면 null 이다.
+     * 도는 동안 일한 비율은 선점과 처리에 쓴 시간을, 처리한 것이 있는 기록의 전체 시간으로 나눈 값이다.
+     */
+    private fun workerSummary(logOffsets: Map<String, Int>): String? {
+        val pattern = Regex("콜백 처리 items=(\\d+) claims=(\\d+) claimMs=(\\d+) wallMs=(\\d+) itemSumMs=(\\d+) itemMaxMs=(\\d+)")
+        val runs = logOffsets.flatMap { (server, offset) -> pattern.findAll(serverLog(server).drop(offset)).map { m -> m.groupValues.drop(1).map { it.toLong() } } }
+        val busy = runs.filter { it[0] > 0 }
+        if (busy.isEmpty()) return null
+        val items = busy.sumOf { it[0] }
+        return "처리 ${items}건, 선점 ${runs.sumOf { it[1] }}번에 ${runs.sumOf { it[2] } / 1000}초(한 번 평균 ${"%.1f".format(runs.sumOf { it[2] }.toDouble() / runs.sumOf { it[1] })}ms), " +
+            "건별 처리 시간의 합 ${busy.sumOf { it[4] } / 1000}초(한 건 평균 ${busy.sumOf { it[4] } / items}ms, 가장 느린 건 ${busy.maxOf { it[5] }}ms), " +
+            "처리한 것이 있는 기록 ${busy.size}개의 전체 시간 ${busy.sumOf { it[3] } / 1000}초"
     }
 
     private fun serverLog(server: String): String = File("build/payment-api-$server.log").takeIf { it.isFile }?.readText() ?: ""

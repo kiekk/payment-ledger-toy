@@ -6,7 +6,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** C-4: 워커 수(`concurrency`)를 늘리면 선점한 묶음을 동시에 처리한다 */
+/** C-11: 워커 수(`concurrency`)를 늘리면 여러 건을 동시에 처리한다 */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = ["ledger.callback.worker.concurrency=3"],

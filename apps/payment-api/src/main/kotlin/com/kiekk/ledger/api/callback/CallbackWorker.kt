@@ -18,6 +18,7 @@ import java.time.Duration
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @ConfigurationProperties("ledger.callback.worker")
 data class CallbackWorkerProperties(
@@ -30,8 +31,9 @@ data class CallbackWorkerProperties(
     val maxAttempts: Int = 5,
     /** 다시 시도하기까지의 간격. 시도할 때마다 두 배가 된다 */
     val backoffBase: Duration = Duration.ofSeconds(2),
+    /** 워커가 하나일 때 한 번에 선점하는 행 수. 워커가 여럿이면 쓰지 않는다 */
     val batchSize: Int = 20,
-    /** 선점한 묶음을 동시에 처리하는 스레드 수. 1 이면 선점한 순서대로 하나씩 처리한다 */
+    /** 처리하는 스레드 수. 1 이면 한 묶음을 선점해 순서대로 처리하고, 2 이상이면 스레드마다 하나씩 선점해 처리한다 */
     val concurrency: Int = 1,
     /** 종료할 때, 신호로 시작한 처리가 끝나기를 기다리는 시간 */
     val shutdownWait: Duration = Duration.ofSeconds(20),
@@ -59,20 +61,103 @@ class CallbackWorker(
         null
     }
 
-    /** 수신 직후에 부른다. 신호가 몰려도 처리는 하나씩만 예약한다 */
+    /** 지금 돌고 있는 [drain] 수. 워커가 여럿일 때만 쓴다 */
+    private val draining = AtomicInteger()
+
+    /**
+     * 수신 직후에 부른다.
+     * 워커가 하나면 신호가 몰려도 처리는 하나씩만 예약한다.
+     * 워커가 여럿이면 쉬고 있는 스레드를 모두 깨운다. 깨어난 스레드는 선점할 행이 없을 때까지 돈다.
+     */
     fun signal() {
-        if (!properties.enabled || server.stopping || !signaled.compareAndSet(false, true)) return
-        signalExecutor.execute {
-            signaled.set(false)
-            runCatching { processOnce() }.onFailure { log.warn("콜백 처리 실패(신호) : {}", it.toString()) }
+        if (!properties.enabled || server.stopping) return
+        val pool = pool
+        if (pool == null) {
+            if (!signaled.compareAndSet(false, true)) return
+            signalExecutor.execute {
+                signaled.set(false)
+                runCatching { processOnce() }.onFailure { log.warn("콜백 처리 실패(신호) : {}", it.toString()) }
+            }
+            return
+        }
+        while (true) {
+            val running = draining.get()
+            if (running >= properties.concurrency) return
+            if (!draining.compareAndSet(running, running + 1)) continue
+            pool.execute {
+                // 선점할 행이 없다고 보고 내려가는 사이에 들어온 행은 다음 신호나 폴링이 집는다.
+                try {
+                    runCatching { drain() }.onFailure { log.warn("콜백 처리 실패(신호) : {}", it.toString()) }
+                } finally {
+                    draining.decrementAndGet()
+                }
+            }
         }
     }
 
-    /** 선점할 수 있는 만큼 선점해서 처리한다. 완료(DONE)한 수를 돌려준다 */
+    /** 주기마다 부른다. 워커가 여럿이면 신호와 같은 길로 보내서, 다 비울 때까지 도는 동안 주기 작업 스레드를 잡아 두지 않는다 */
+    fun poll() {
+        if (pool == null) processOnce() else signal()
+    }
+
+    /**
+     * 선점해서 처리하고 완료(DONE)한 수를 돌려준다.
+     * 워커가 하나면 한 묶음을 선점해 순서대로 처리한다.
+     * 워커가 여럿이면 스레드마다 [drain] 을 돌리고 모두 끝나기를 기다린다.
+     */
     fun processOnce(): Int {
-        val claimed = claim()
-        val pool = pool ?: return claimed.count(::processClaimed)
-        return claimed.map { callback -> pool.submit<Boolean> { processClaimed(callback) } }.count { it.get() }
+        val pool = pool ?: return Timing().run {
+            claim { claim() }.count { item { processClaimed(it) } }.also { log() }
+        }
+        return List(properties.concurrency) { pool.submit<Int> { drain() } }.sumOf { it.get() }
+    }
+
+    /**
+     * 선점할 행이 없을 때까지 하나씩 선점해 처리한다.
+     * 묶음으로 선점해 나눠 주면 느린 한 건이 끝날 때까지 나머지 스레드가 다음 묶음을 집지 못하고 논다.
+     */
+    private fun drain(): Int {
+        val timing = Timing()
+        var done = 0
+        while (true) {
+            val callback = timing.claim { claim(1) }.firstOrNull() ?: break
+            if (timing.item { processClaimed(callback) }) done++
+        }
+        timing.log()
+        return done
+    }
+
+    /** 측정용. 스레드 하나가 한 번 도는 동안의 선점 횟수와 시간, 전체 시간, 건별 처리 시간의 합과 최댓값을 DEBUG 로 남긴다 */
+    private inner class Timing {
+        private val startedAt = System.nanoTime()
+        private var claims = 0
+        private var claimNanos = 0L
+        private var items = 0
+        private var itemNanos = 0L
+        private var itemMaxNanos = 0L
+
+        fun claim(block: () -> List<ClaimedCallback>): List<ClaimedCallback> {
+            val claimStartedAt = System.nanoTime()
+            return block().also {
+                claims++
+                claimNanos += System.nanoTime() - claimStartedAt
+            }
+        }
+
+        fun item(block: () -> Boolean): Boolean {
+            val itemStartedAt = System.nanoTime()
+            return block().also {
+                val elapsed = System.nanoTime() - itemStartedAt
+                items++
+                itemNanos += elapsed
+                itemMaxNanos = maxOf(itemMaxNanos, elapsed)
+            }
+        }
+
+        fun log() = log.debug(
+            "콜백 처리 items={} claims={} claimMs={} wallMs={} itemSumMs={} itemMaxMs={}",
+            items, claims, claimNanos / 1_000_000, (System.nanoTime() - startedAt) / 1_000_000, itemNanos / 1_000_000, itemMaxNanos / 1_000_000,
+        )
     }
 
     private fun processClaimed(callback: ClaimedCallback): Boolean {
@@ -91,8 +176,8 @@ class CallbackWorker(
             .getOrDefault(false)
     }
 
-    fun claim(): List<ClaimedCallback> =
-        if (server.stopping) emptyList() else inbox.claim(server.id, properties.lease, properties.batchSize)
+    fun claim(limit: Int = properties.batchSize): List<ClaimedCallback> =
+        if (server.stopping) emptyList() else inbox.claim(server.id, properties.lease, limit)
 
     /** 선점한 콜백 하나를 처리한다. 완료(DONE)했으면 true 다 */
     fun process(callback: ClaimedCallback): Boolean {
@@ -137,6 +222,7 @@ class CallbackWorker(
         signalExecutor.shutdown()
         signalExecutor.awaitTermination(properties.shutdownWait.toMillis(), TimeUnit.MILLISECONDS)
         pool?.shutdown()
+        pool?.awaitTermination(properties.shutdownWait.toMillis(), TimeUnit.MILLISECONDS)
     }
 }
 
@@ -151,6 +237,6 @@ class CallbackPollingScheduler(
     /** 신호를 잃었거나, 다시 시도할 때가 됐거나, 리스가 지난 행을 집는다 */
     @Scheduled(fixedDelayString = "\${ledger.callback.worker.poll-interval:5s}")
     fun run() {
-        worker.processOnce()
+        worker.poll()
     }
 }
