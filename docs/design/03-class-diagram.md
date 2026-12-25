@@ -441,6 +441,7 @@ classDiagram
 - 수신함과 부수효과는 같은 선점 규칙을 쓴다. `ClaimableQueue`가 선점·완료·재시도·반납을 맡고, 완료류 메서드는 전부 선점 토큰을 받아 일치할 때만 성공한다.
 - 워커 넷(`CallbackWorker`, `SideEffectWorker`, `RecoveryWorker`, `ReconciliationJob`)의 쓰기는 모두 `PaymentApplier`를 거친다.
 - 단일 실행 잠금은 `ReconciliationJob`에만 건다. 나머지 워커는 겹쳐도 결과가 같게 만들었으므로 걸지 않는다.
+- 구현하면서 달라진 것(13~14단계): `CallbackWorker`와 `SideEffectWorker`는 스레드 묶음인 `QueueDrainers`를 하나씩 갖는다. `wake()`와 폴링은 쉬는 스레드를 깨우기만 하고, 깨어난 스레드가 선점할 행이 없을 때까지 선점과 처리를 되풀이한다. 테스트가 부르는 `processOnce()`는 스레드를 깨우고 모두 끝날 때까지 기다린다. 스레드가 1개면 한 묶음씩, 2개 이상이면 한 건씩 선점한다(C-11, F-9).
 
 ---
 
@@ -550,6 +551,8 @@ classDiagram
 - 7-2단계: 정책은 `PendingPolicy`(설정 `ledger.pg.pending-policy`)이고 `PaymentService.retryOnOtherVendor` 가 처리한다. 포기한 PG 취소 기록(FAILED, DEAD)은 뒤늦은 승인이 확인되면 `SideEffectRepository.insertOrRearm` 으로 다시 실행 대상이 된다.
 - 9단계: 콜백을 쌓아 두는 곳을 `CallbackIntake` 로 뺐다(`DbQueueCallbackIntake`, `KafkaCallbackIntake`). 콜백을 보고 무엇을 적용할지는 `CallbackResolver` 가 판단하고, DB 큐의 `CallbackWorker` 와 Kafka 의 `CallbackKafkaConsumer` 가 같이 쓴다.
 - 8단계: `ServerInstance` 가 서버 이름(`ledger.instance-id`)과 종료 여부를 갖는다. 워커와 복구는 종료가 시작되면 새로 집지 않고, 선점해 둔 나머지를 `release` 로 돌려놓는다. 확인 단계(HALF_OPEN)는 실패 한 건이 아니라 단계의 실패율로 판정한다.
+- 16단계: PG 호출을 기록하는 `PgCallRecorder`가 `BackgroundRateLimiter`를 갖는다. 호출한 쪽이 회원 요청이 아니면(워커, 복구) 벤더별로 초당 횟수만큼만 내보내고, 넘으면 차례를 기다린다(S-17). 기다린 시간은 PG 응답 시간에 넣지 않는다.
+- 17단계: `ServerInstance`는 종료 신호를 받으면 `ledger.shutdown.drain-delay`만큼 기다린 뒤에 종료 여부를 켠다. 그동안 워커와 복구는 계속 돈다(Q-3).
 - 가중치 0 은 대기 벤더다. 평소에는 받지 않고 다른 벤더가 모두 차단일 때만 받는다.
 - 차단 중인 벤더의 수신함·부수효과 행은 `ClaimableQueue.release`로 선점을 반납한다. 시도 횟수를 되돌린다.
 - 건강 상태는 서버 메모리에 둔다. 잃어도 결과가 같고(다시 관측하면 된다), 서버마다 달라도 결제마다 벤더가 기록돼 있어 정합성에 영향이 없다(X-13).

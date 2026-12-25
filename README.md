@@ -144,7 +144,7 @@ flowchart LR
 
 ## 범위 밖
 
-회원 가입과 인증, 상품·재고·쿠폰, 부분 환불, 정기 결제, 송금·출금(출금 계좌 전환 포함), 실제 PG 연동, 프런트엔드.
+회원 가입과 인증, 상품·재고·쿠폰, 부분 환불, 정기 결제, 지갑 밖으로 나가는 송금·출금(출금 계좌 전환 포함), 실제 PG 연동, 프런트엔드.
 
 ## 실행 방법
 
@@ -164,6 +164,7 @@ PGMOCK_VENDOR=B PGMOCK_PORT=8091 PGMOCK_DB=pgmock_b ./gradlew :apps:pg-mock:boot
 
 # 확인
 curl localhost:8080/actuator/health
+curl localhost:8080/actuator/health/readiness   # 준비 상태. 종료 신호를 받으면 먼저 내려간다
 curl localhost:8090/actuator/health
 curl localhost:8080/internal/invariants    # 불변식 검사
 curl localhost:8080/internal/vendors       # 이 서버가 판정한 벤더별 상태와 지금 가중치
@@ -289,6 +290,8 @@ curl localhost:8080/internal/invariants          # 위반 없음
 
 결제 서버는 승인 요청에 자기 콜백 주소(`ledger.callback.base-url`)를 실어 보낸다. PG 가 보낸 콜백은 `pg_callback_inbox` 에 저장만 하고, 워커가 선점해서 PG 를 조회한 뒤 결제에 적용한다.
 
+워커는 서버마다 스레드 3개(`ledger.callback.worker.concurrency`)이고, 깨어나면 선점할 행이 없을 때까지 한 건씩 선점해 처리한다. 부수효과 워커도 같다(`ledger.side-effect.worker.concurrency`). 워커와 복구가 벤더 하나를 부르는 속도는 서버마다 초당 100번(`ledger.pg.background-rate-limit`)으로 제한하고, 회원의 승인 요청은 제한하지 않는다. 0 이면 제한하지 않는다. 워커 수와 제한에 따른 차이는 [측정 15](docs/measurements/15-worker-defaults-rate-limit.md)에 있다.
+
 복구를 끄고(`--ledger.recovery.enabled=false`) 위의 "처리한 뒤 타임아웃" 각본을 걸면, 승인 요청이 타임아웃을 기다리는 동안 콜백이 먼저 결제를 확정한다.
 
 ```sql
@@ -400,6 +403,7 @@ A 에 묶여 결과를 모르는 결제가 있는 주문에 회원이 다시 결
 결제 서버는 여러 대가 같은 DB 를 쓴다. 정합성을 지키는 상태는 모두 DB 에 있고, 서버 메모리에는 잃어도 되는 것(깨우기 신호, 벤더 판정)만 있다.
 
 - 종료 신호(SIGTERM)를 받으면 새 요청과 새 선점을 멈추고, 진행 중인 요청과 하던 건을 끝낸 뒤 내려간다. 이미 선점해 둔 나머지 행은 돌려놓아서 다른 서버가 리스를 기다리지 않고 집는다.
+- 종료 신호를 받으면 준비 상태(`/actuator/health/readiness`)가 먼저 내려간다. `ledger.shutdown.drain-delay`(기본 0)를 주면 그 시간 동안은 준비 상태만 내린 채 요청을 계속 받고, 그 뒤에 위의 종료 절차에 들어간다. 로드밸런서가 준비 상태를 읽고 이 서버를 빼는 시간을 벌기 위한 값이다. 부하 중에 서버를 한 대씩 교체하면서 잰 결과는 [측정 11](docs/measurements/11-rolling-deploy.md)과 [측정 16](docs/measurements/16-rolling-readiness.md)에 있다. 준비 상태를 보고 보내면 연결 실패로 다시 보낸 요청이 0 이었다.
 - 강제로 죽으면(SIGKILL) 선점한 행이 그대로 남는다. 리스가 지난 뒤 다른 서버가 다시 선점한다. 확정하지 못한 결제는 복구가 PG 를 조회해 끝낸다.
 - 서버 2대에 결제와 환불 약 1만 건을 보내면서 벤더 장애, 강제 종료, 정상 종료를 일으킨 결과는 [측정 08](docs/measurements/08-two-servers.md)에 있다. 불변식 위반 0, 대기열에 남은 행 0 이었다.
 
