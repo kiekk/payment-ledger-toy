@@ -117,6 +117,7 @@ flowchart LR
 | 14 | 두 워커가 주기마다 한 묶음이 아니라 빌 때까지 처리, 부수효과 워커 수 설정 | 완료 · [측정 결과](docs/measurements/13-worker-drain.md) |
 | 15 | 송금을 섞은 서버 2대 시험, 세 지갑 고리 송금과 차감 방식별 송금 테스트 | 완료 · [측정 결과](docs/measurements/14-transfer-load.md) |
 | 16 | 기본 워커 수 3, 워커와 복구의 PG 호출 속도 제한 (`ledger.pg.background-rate-limit`) | 완료 · [측정 결과](docs/measurements/15-worker-defaults-rate-limit.md) |
+| 17 | 종료 전 대기 시간(`ledger.shutdown.drain-delay`)과 준비 상태를 보고 보내는 롤링 배포 | 완료 · [측정 결과](docs/measurements/16-rolling-readiness.md) |
 
 ## 설계 문서
 

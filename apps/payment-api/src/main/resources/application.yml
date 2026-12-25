@@ -42,10 +42,19 @@ management:
     web:
       exposure:
         include: health,metrics
+  endpoint:
+    health:
+      # /actuator/health/readiness 와 /actuator/health/liveness 를 연다. 종료 신호를 받으면 준비 상태가 먼저 내려간다.
+      probes:
+        enabled: true
 
 ledger:
   # 이 서버의 이름. 선점 기록과 벤더 판정 기록에 남는다. 비우면 프로세스 ID 와 호스트 이름을 쓴다.
   instance-id: ${LEDGER_INSTANCE_ID:}
+  shutdown:
+    # 종료 신호를 받고 종료 절차에 들어가기 전에 기다리는 시간. 그동안 준비 상태만 내려가 있고 요청은 그대로 받는다.
+    # 로드밸런서가 준비 상태를 읽는 주기보다 길게 잡는다. 0 이면 기다리지 않는다.
+    drain-delay: 0s
   wallet:
     # 포인트 차감(보류) 방식: CONDITIONAL_UPDATE, PESSIMISTIC_LOCK, OPTIMISTIC_LOCK
     deduction-strategy: CONDITIONAL_UPDATE

@@ -84,6 +84,16 @@ class TwoServerChaosBenchmark {
 
     private var transfers = false
 
+    // 롤링 배포에 로드밸런서 흉내를 넣는다. 시험 도구가 준비 상태를 0.1초마다 읽어 준비된 서버로만 보내고,
+    // 서버는 종료 신호를 받은 뒤 1초 동안 준비 상태만 내린 채 요청을 받는다.
+    @Test
+    fun `준비 상태를 보고 보내면서 부하 중에 서버를 한 대씩 내렸다 올리기를 6번 반복한다`() =
+        run("WAIT", name = "ROLLING-READINESS", rolling = true, readiness = true, extraArgs = listOf("--ledger.shutdown.drain-delay=1s"))
+
+    /** 준비 상태를 읽는 방식일 때만 쓴다. 서버의 주소와 마지막으로 읽은 준비 상태 */
+    private var readiness = false
+    private val ready = ConcurrentHashMap<String, Boolean>()
+
     private var rolling = false
 
     /** 내려간 서버의 카운터는 사라지므로, 내리기 직전에 읽어 여기에 더해 둔다 */
@@ -126,8 +136,11 @@ class TwoServerChaosBenchmark {
         memoryQueue: Boolean = false,
         rolling: Boolean = false,
         transfers: Boolean = false,
+        readiness: Boolean = false,
         extraArgs: List<String> = emptyList(),
     ) {
+        this.readiness = readiness
+        ready.clear()
         this.rolling = rolling
         this.transfers = transfers
         tokenMismatches.set(0)
@@ -176,6 +189,16 @@ class TwoServerChaosBenchmark {
                     }
                 }
             }
+            val readinessPoller = thread(isDaemon = true) {
+                runCatching {
+                    while (readiness) {
+                        servers.forEach { server ->
+                            ready[server.baseUrl] = runCatching { send("GET", "${server.baseUrl}/actuator/health/readiness").first == 200 }.getOrDefault(false)
+                        }
+                        Thread.sleep(100)
+                    }
+                }
+            }
             val pool = Executors.newFixedThreadPool(48)
             val paid = AtomicInteger()
             val disturbances = thread { disturb(servers, paid, policy) }
@@ -206,6 +229,7 @@ class TwoServerChaosBenchmark {
 
             sampler.interrupt()
             ageSampler.interrupt()
+            readinessPoller.interrupt()
             servers.forEach { addTokenMismatches(it) }
             val invariants = json.readTree(send("GET", "${servers[0].baseUrl}/internal/invariants").second)
             val violations = invariants["results"].flatMap { it["violations"].toList() }.map { "${it["invariantId"].asString()} ${it["subject"].asString()} ${it["detail"].asString()}" }
@@ -352,7 +376,9 @@ class TwoServerChaosBenchmark {
     /** 서버를 번갈아 부른다. 연결이 안 되면(죽었거나 내려가는 중) 회원이 다시 누른 것처럼 다른 서버로 같은 요청을 보낸다 */
     private fun request(servers: List<PaymentApiProcess>, turn: Int, method: String, path: String, body: String?, member: Int, key: String?): Pair<Int, String> {
         repeat(100) { attempt ->
-            val server = servers[(turn + attempt) % servers.size]
+            // 준비 상태를 읽는 방식이면 준비된 서버로만 보낸다. 준비된 서버가 없으면 아무 데나 보낸다.
+            val candidates = servers.filter { !readiness || ready[it.baseUrl] == true }.ifEmpty { servers }
+            val server = candidates[(turn + attempt) % candidates.size]
             try {
                 val result = send(method, server.baseUrl + path, body, member, key)
                 // 내려가는 중인 서버는 503 으로 새 요청을 거절한다.
