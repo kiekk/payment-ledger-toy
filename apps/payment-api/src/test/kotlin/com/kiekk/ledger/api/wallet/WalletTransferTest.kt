@@ -194,6 +194,24 @@ class WalletTransferTest : PaymentTestSupport() {
         assertInvariantsHold()
     }
 
+    @Test
+    fun `세 지갑이 고리로 서로에게 보내는 송금이 동시에 여러 건 와도 교착 없이 모두 끝나고 세 지갑의 합은 변하지 않는다`() {
+        (1L..3L).forEach { charge(10_000, memberId = it) }
+
+        repeat(5) { round ->
+            // 1→2, 2→3, 3→1 이 같은 순간에 겹친다.
+            val statuses = runConcurrently(18) { index ->
+                val from = index % 3 + 1L
+                transfer(from = from, to = from % 3 + 1, amount = 100, key = "r$round-$index").first
+            }.map { it.getOrThrow() }
+            assertEquals(List(18) { 200 }, statuses)
+        }
+
+        assertEquals(listOf(10_000L, 10_000L, 10_000L), (1L..3L).map { balance(it) })
+        assertEquals(90, count("wallet_transfer"))
+        assertInvariantsHold()
+    }
+
     // ---- 완료 기준 6 (X-15, X-16)
 
     @Test

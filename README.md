@@ -115,6 +115,7 @@ flowchart LR
 | 12 | 지갑 간 송금 (두 지갑을 ID 순서로 잠금, 멱등 키, 불변식 V10) | 완료 |
 | 13 | 워커가 여럿인 DB 큐가 밀리던 원인 확인과 수정 (스레드마다 한 건씩 선점) | 완료 · [측정 결과](docs/measurements/12-callback-worker-claim.md) |
 | 14 | 두 워커가 주기마다 한 묶음이 아니라 빌 때까지 처리, 부수효과 워커 수 설정 | 완료 · [측정 결과](docs/measurements/13-worker-drain.md) |
+| 15 | 송금을 섞은 서버 2대 시험, 세 지갑 고리 송금과 차감 방식별 송금 테스트 | 완료 · [측정 결과](docs/measurements/14-transfer-load.md) |
 
 ## 설계 문서
 

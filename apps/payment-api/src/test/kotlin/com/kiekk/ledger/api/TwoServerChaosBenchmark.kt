@@ -78,6 +78,12 @@ class TwoServerChaosBenchmark {
     @Test
     fun `부하 중에 서버를 한 대씩 내렸다 올리기를 6번 반복한다`() = run("WAIT", name = "ROLLING", rolling = true)
 
+    // 결제와 환불에 지갑 간 송금을 섞는다. 다섯 건에 한 번, 결제한 회원이 다음 회원에게 보낸다.
+    @Test
+    fun `송금을 섞어 결제와 환불 1만 건을 서버 2대로 처리한다`() = run("WAIT", name = "TRANSFER", transfers = true)
+
+    private var transfers = false
+
     private var rolling = false
 
     /** 내려간 서버의 카운터는 사라지므로, 내리기 직전에 읽어 여기에 더해 둔다 */
@@ -119,9 +125,11 @@ class TwoServerChaosBenchmark {
         name: String = if (kafka) "KAFKA" else policy,
         memoryQueue: Boolean = false,
         rolling: Boolean = false,
+        transfers: Boolean = false,
         extraArgs: List<String> = emptyList(),
     ) {
         this.rolling = rolling
+        this.transfers = transfers
         tokenMismatches.set(0)
         oldestAgeMax.clear()
         kafkaName = if (kafka) "chaos-${System.currentTimeMillis()}" else ""
@@ -225,6 +233,13 @@ class TwoServerChaosBenchmark {
                 backlog.forEach { appendLine(it) }
                 appendLine()
                 table("요청과 응답", counts.toSortedMap().map { it.key to it.value.get() })
+                if (transfers) {
+                    table(
+                        "송금",
+                        rows("SELECT '송금 기록', count(*) FROM wallet_transfer") +
+                            rows("SELECT '원장 ' || entry_type, count(*) FROM wallet_ledger WHERE ref_type = 'TRANSFER' GROUP BY 1 ORDER BY 1"),
+                    )
+                }
                 table("결제의 최종 상태 (벤더별)", rows("SELECT pg_vendor || ' ' || status, count(*) FROM payment GROUP BY 1 ORDER BY 1"))
                 table("실패 사유", rows("SELECT COALESCE(failure_reason, '-'), count(*) FROM payment WHERE status = 'FAILED' GROUP BY 1 ORDER BY 2 DESC"))
                 table("PG 호출 (누가, 무엇을, 결과)", rows("SELECT caller || ' ' || operation || ' ' || result, count(*) FROM payment_attempt GROUP BY 1 ORDER BY 1"))
@@ -315,6 +330,12 @@ class TwoServerChaosBenchmark {
         // 같은 요청의 재전송과, 같은 주문에 대한 다른 요청을 섞는다.
         if (i % 20 == 0) count("같은 멱등 키 재전송 ${request(servers, i + 1, "POST", "/api/v1/payments", body, member, "key-$i").first}")
         if (i % 33 == 0) count("같은 주문 다른 키 ${request(servers, i + 1, "POST", "/api/v1/payments", body, member, "key-$i-again").first}")
+
+        if (transfers && i % 5 == 0) {
+            val transfer = """{"toMemberId":${member % MEMBERS + 1},"amount":100}"""
+            count("송금 ${request(servers, i, "POST", "/api/v1/wallets/transfer", transfer, member, "transfer-$i").first}")
+            if (i % 50 == 0) count("같은 멱등 키 송금 재전송 ${request(servers, i + 1, "POST", "/api/v1/wallets/transfer", transfer, member, "transfer-$i").first}")
+        }
 
         if (status == 200 && i % 4 == 0) {
             val node = json.readTree(response)
