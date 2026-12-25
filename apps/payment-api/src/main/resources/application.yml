@@ -64,6 +64,8 @@ ledger:
     # 타임아웃을 주지 않으면 PG 가 느릴 때 요청 스레드가 끝없이 붙잡힌다.
     connect-timeout: 1s
     read-timeout: 3s
+    # 워커와 복구가 벤더 하나를 부르는 초당 횟수의 한도. 서버마다 따로 센다. 회원 요청은 제한하지 않는다. 0 이면 제한하지 않는다.
+    background-rate-limit: 100
     # 벤더 건강 판정. 서버마다 따로 판정하고 서로 공유하지 않는다.
     health:
       # 이 시간 안의 호출만 보고, 호출이 min-calls 보다 적으면 판정하지 않는다.
@@ -127,7 +129,7 @@ ledger:
       # 워커가 하나일 때 한 번에 선점하는 행 수. 워커가 여럿이면 한 건씩 선점한다.
       batch-size: 20
       # 처리하는 스레드 수. 스레드는 깨어나면 선점할 행이 없을 때까지 돈다.
-      concurrency: 1
+      concurrency: 3
       # 종료할 때, 하던 건이 끝나기를 기다리는 시간
       shutdown-wait: 20s
   reconciliation:
@@ -147,5 +149,5 @@ ledger:
       backoff-base: 2s
       # 아래 셋의 뜻은 콜백 워커와 같다.
       batch-size: 20
-      concurrency: 1
+      concurrency: 3
       shutdown-wait: 20s

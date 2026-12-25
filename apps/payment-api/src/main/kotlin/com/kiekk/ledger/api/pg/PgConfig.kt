@@ -52,6 +52,8 @@ data class PgProperties(
     val readTimeout: Duration = Duration.ofSeconds(3),
     val health: VendorHealthProperties = VendorHealthProperties(),
     val pendingPolicy: PendingPolicy = PendingPolicy.WAIT,
+    /** 워커와 복구가 벤더 하나를 부르는 초당 횟수의 한도. 서버마다 따로 센다. 0 이하면 제한하지 않는다 */
+    val backgroundRateLimit: Int = 100,
 ) {
     init {
         require(vendors.isNotEmpty()) { "ledger.pg.vendors 에 벤더가 하나 이상 있어야 한다" }

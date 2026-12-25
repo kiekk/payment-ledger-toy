@@ -1,9 +1,11 @@
 package com.kiekk.ledger.api.payment
 
 import com.kiekk.ledger.api.callback.CallbackUrl
+import com.kiekk.ledger.api.pg.BackgroundRateLimiter
 import com.kiekk.ledger.api.pg.PgApproveResult
 import com.kiekk.ledger.api.pg.PgCancelResult
 import com.kiekk.ledger.api.pg.PgClients
+import com.kiekk.ledger.api.pg.PgProperties
 import com.kiekk.ledger.api.pg.PgQueryResult
 import com.kiekk.ledger.api.pg.VendorHealth
 import org.springframework.stereotype.Component
@@ -19,9 +21,17 @@ class PgCallRecorder(
     private val health: VendorHealth,
     private val repository: PaymentRepository,
     private val callbackUrl: CallbackUrl,
+    properties: PgProperties,
 ) {
+    private val limiter = BackgroundRateLimiter(properties.backgroundRateLimit)
+
+    /** 회원 요청이 아닌 호출은 벤더별 속도 제한을 거친다. 기다린 시간은 PG 호출 시간에 넣지 않는다 */
+    private fun pace(payment: Payment, caller: AttemptCaller) {
+        if (caller != AttemptCaller.REQUEST) limiter.acquire(payment.pgVendor)
+    }
 
     fun approve(payment: Payment, caller: AttemptCaller): PgApproveResult {
+        pace(payment, caller)
         val startedAt = System.nanoTime()
         val result = pgClients.get(payment.pgVendor).approve(payment.id, payment.orderId, payment.cardAmount, callbackUrl.forVendor(payment.pgVendor))
         val label = when (result) {
@@ -34,6 +44,7 @@ class PgCallRecorder(
     }
 
     fun query(payment: Payment, caller: AttemptCaller): PgQueryResult {
+        pace(payment, caller)
         val startedAt = System.nanoTime()
         val result = pgClients.get(payment.pgVendor).query(payment.id)
         val label = when (result) {
@@ -48,6 +59,7 @@ class PgCallRecorder(
     }
 
     fun cancel(payment: Payment, transactionKey: String, caller: AttemptCaller): PgCancelResult {
+        pace(payment, caller)
         val startedAt = System.nanoTime()
         val result = pgClients.get(payment.pgVendor).cancel(transactionKey)
         val label = when (result) {

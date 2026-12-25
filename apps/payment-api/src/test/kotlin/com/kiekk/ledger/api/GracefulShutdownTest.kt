@@ -11,7 +11,11 @@ import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 
 /** 8단계: 종료 신호를 받으면 새 선점을 멈추고, 하던 건은 끝내고, 나머지는 돌려놓는다 (Q-3) */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    // 선점해 두고 아직 처리하지 않은 행은 워커가 하나일 때(묶음 선점)만 생긴다. 워커가 여럿이면 한 건씩 선점한다.
+    properties = ["ledger.callback.worker.concurrency=1"],
+)
 class GracefulShutdownTest : PaymentTestSupport() {
 
     @Autowired

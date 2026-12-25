@@ -6,7 +6,10 @@ import org.springframework.boot.test.context.SpringBootTest
 import kotlin.test.assertEquals
 
 /** C-11: 워커가 하나일 때도 한 묶음보다 많이 밀려 있으면 선점할 행이 없을 때까지 처리한다 */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = ["ledger.callback.worker.concurrency=1"],
+)
 class CallbackWorkerSingleDrainTest : CallbackTestSupport() {
 
     @Test

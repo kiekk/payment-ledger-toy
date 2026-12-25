@@ -289,7 +289,7 @@ class VendorFailoverTest : PaymentTestSupport() {
             VendorRouter(pgProperties.vendors, otherHealth, Random()),
             otherHealth,
             pgProperties,
-            PgCallRecorder(pgClients, otherHealth, repository, callbackUrl),
+            PgCallRecorder(pgClients, otherHealth, repository, callbackUrl, pgProperties),
             applier, points, sideEffectRepository, transaction,
         )
         charge(10_000)

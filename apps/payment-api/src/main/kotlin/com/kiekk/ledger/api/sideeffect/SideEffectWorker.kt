@@ -34,7 +34,7 @@ data class SideEffectWorkerProperties(
     /** 워커가 하나일 때 한 번에 선점하는 행 수. 워커가 여럿이면 한 건씩 선점한다 */
     val batchSize: Int = 20,
     /** 처리하는 스레드 수. 스레드는 깨어나면 선점할 행이 없을 때까지 돈다 */
-    val concurrency: Int = 1,
+    val concurrency: Int = 3,
     /** 종료할 때, 하던 건이 끝나기를 기다리는 시간 */
     val shutdownWait: Duration = Duration.ofSeconds(20),
 )
